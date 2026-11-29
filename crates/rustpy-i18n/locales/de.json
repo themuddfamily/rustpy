@@ -1922,5 +1922,19 @@
   "Inherit style": "Stil erben",
   "Run configuration": "Ausführungskonfiguration",
   "Plugin version": "Plugin-Version",
-  "Destination": "Ziel"
+  "Destination": "Ziel",
+  "Split right": "Rechts teilen",
+  "Split down": "Unten teilen",
+  "Scroll to end": "Zum Ende scrollen",
+  "Float in a separate window": "In separatem Fenster anzeigen",
+  "New session": "Neue Sitzung",
+  "New session with profile": "Neue Sitzung mit Profil",
+  "Close session": "Sitzung schließen",
+  "Profile for new sessions": "Profil für neue Sitzungen",
+  "Show command blocks": "Befehlsblöcke anzeigen",
+  "Show command line": "Befehlszeile anzeigen",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "Erfordert Shell-Integration und die Befehlsblock-Engine (Einstellungen, Werkzeuge, Terminal)",
+  "Terminal options": "Terminal-Optionen",
+  "Close {name}": "{name} schließen",
+  "Tool Window": "Werkzeugfenster"
 }

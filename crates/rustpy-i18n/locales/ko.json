@@ -1908,5 +1908,19 @@
   "Inherit style": "스타일 상속",
   "Run configuration": "실행 구성",
   "Plugin version": "플러그인 버전",
-  "Destination": "대상"
+  "Destination": "대상",
+  "Split right": "오른쪽으로 분할",
+  "Split down": "아래로 분할",
+  "Scroll to end": "끝으로 스크롤",
+  "Float in a separate window": "별도 창으로 띄우기",
+  "New session": "새 세션",
+  "New session with profile": "프로필로 새 세션",
+  "Close session": "세션 닫기",
+  "Profile for new sessions": "새 세션 프로필",
+  "Show command blocks": "명령 블록 표시",
+  "Show command line": "명령줄 표시",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "셸 통합과 명령 블록 엔진이 필요합니다(설정, 도구, 터미널)",
+  "Terminal options": "터미널 옵션",
+  "Close {name}": "{name} 닫기",
+  "Tool Window": "도구 창"
 }

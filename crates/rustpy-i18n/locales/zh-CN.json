@@ -1908,5 +1908,19 @@
   "Inherit style": "继承样式",
   "Run configuration": "运行配置",
   "Plugin version": "插件版本",
-  "Destination": "目标"
+  "Destination": "目标",
+  "Split right": "向右拆分",
+  "Split down": "向下拆分",
+  "Scroll to end": "滚动到末尾",
+  "Float in a separate window": "在单独窗口中浮动",
+  "New session": "新建会话",
+  "New session with profile": "使用配置文件新建会话",
+  "Close session": "关闭会话",
+  "Profile for new sessions": "新会话的配置文件",
+  "Show command blocks": "显示命令块",
+  "Show command line": "显示命令行",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "需要 Shell 集成和命令块引擎（设置、工具、终端）",
+  "Terminal options": "终端选项",
+  "Close {name}": "关闭 {name}",
+  "Tool Window": "工具窗口"
 }

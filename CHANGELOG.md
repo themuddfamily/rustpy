@@ -12,6 +12,16 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ## [Unreleased]
 
+### Changed
+
+- **Terminal:** the tool window has one compact header row: the title, a rounded chip per
+  session showing its short name (the full command line is in its tooltip) with a close
+  button, and + for a new session. Split, Find, Clear, Scroll to end, Float, Python Console
+  and the profile choice moved into the ⚙ options menu at the end of that row. The command
+  blocks list and the command line are hidden until switched on there (Show command blocks,
+  Show command line), and the terminal text now sits on the tool window's own background
+  with some padding around it.
+
 ### Fixed
 
 - **Windows:** `rustpy.exe` now displays the RustPy icon in File Explorer, including in the

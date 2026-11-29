@@ -1936,5 +1936,19 @@
   "Inherit style": "Hériter du style",
   "Run configuration": "Configuration d'exécution",
   "Plugin version": "Version du plugin",
-  "Destination": "Destination"
+  "Destination": "Destination",
+  "Split right": "Diviser à droite",
+  "Split down": "Diviser en bas",
+  "Scroll to end": "Défiler jusqu'à la fin",
+  "Float in a separate window": "Détacher dans une fenêtre séparée",
+  "New session": "Nouvelle session",
+  "New session with profile": "Nouvelle session avec un profil",
+  "Close session": "Fermer la session",
+  "Profile for new sessions": "Profil des nouvelles sessions",
+  "Show command blocks": "Afficher les blocs de commandes",
+  "Show command line": "Afficher la ligne de commande",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "Nécessite l'intégration du shell et le moteur de blocs de commandes (Paramètres, Outils, Terminal)",
+  "Terminal options": "Options du terminal",
+  "Close {name}": "Fermer {name}",
+  "Tool Window": "Fenêtre d'outil"
 }

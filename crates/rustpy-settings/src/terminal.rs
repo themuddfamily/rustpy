@@ -78,6 +78,12 @@ pub struct Preferences {
     pub profiles: Vec<Profile>,
     pub selected_profile: String,
     pub sessions: Vec<ProjectSessions>,
+    /// The Terminal tool window shows the "Command blocks" list above the
+    /// sessions (options menu › Show command blocks).
+    pub show_command_blocks: bool,
+    /// The Terminal tool window shows the command line with Run, History and
+    /// Complete above the sessions (options menu › Show command line).
+    pub show_command_line: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -115,6 +121,8 @@ impl Default for Preferences {
             profiles: vec![Profile::default()],
             selected_profile: "Local".into(),
             sessions: Vec::new(),
+            show_command_blocks: false,
+            show_command_line: false,
         }
     }
 }
@@ -149,5 +157,23 @@ mod tests {
         assert!(!prefs.osc52_clipboard);
         assert!(prefs.restore_sessions);
         assert_eq!(prefs.scrollback, 20000);
+    }
+    #[test]
+    fn terminal_rows_are_hidden_by_default_and_remembered() {
+        // Settings written before the toggles existed load with both rows hidden.
+        let old: Preferences =
+            serde_json::from_str(r#"{"engine":"new","shell_integration":true}"#).unwrap();
+        assert!(!old.show_command_blocks);
+        assert!(!old.show_command_line);
+        assert!(!Preferences::default().show_command_blocks);
+        assert!(!Preferences::default().show_command_line);
+        let shown = Preferences {
+            show_command_blocks: true,
+            show_command_line: true,
+            ..Default::default()
+        };
+        let restored: Preferences =
+            serde_json::from_str(&serde_json::to_string(&shown).unwrap()).unwrap();
+        assert!(restored.show_command_blocks && restored.show_command_line);
     }
 }
