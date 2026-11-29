@@ -374,9 +374,10 @@ magick -background none -density 384 packaging/linux/rustpy.svg \
 rsvg-convert -w 1024 -h 1024 -o icon-1024.png packaging/linux/rustpy.svg   # then sips + iconutil
 ```
 
-`rustpy.exe` has no embedded icon resource yet (that would need a `build.rs`), so Explorer
-shows the generic program icon for the executable itself. The installer's shortcuts use
-`rustpy.ico`.
+Cargo embeds the committed `packaging/windows/rustpy.ico` in `rustpy.exe` so File Explorer
+shows the RustPy icon. Native MSVC builds use `rc.exe` from the Windows SDK, cross-MSVC
+builds use `llvm-rc`, and Windows GNU builds use MinGW `windres`. Installer shortcuts also
+use `rustpy.ico`.
 
 ## Release checklist
 

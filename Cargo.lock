@@ -5631,6 +5631,7 @@ name = "rustpy"
 version = "1.0.1"
 dependencies = [
  "anyhow",
+ "find-msvc-tools",
  "log",
  "rustpy-cli",
  "rustpy-core",

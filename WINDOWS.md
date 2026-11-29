@@ -82,7 +82,7 @@ available and MinGW otherwise; the script prints which one it used.
   releases, with [cargo-xwin](https://github.com/rust-cross/cargo-xwin)'s
   `clang-cl` and `lld-link`, the static C runtime (`+crt-static`) and the
   `native-web-preview` feature (WebView2) that releases ship. It needs
-  `cargo install cargo-xwin`, the `clang`, `lld` and `llvm` packages,
+  `cargo install cargo-xwin`, the `clang`, `lld` and `llvm` packages (including `llvm-rc`),
   `rustup target add x86_64-pc-windows-msvc`, and cargo-xwin's copy of the
   Microsoft CRT and Windows SDK. Downloading that copy means accepting
   Microsoft's licence, so the script never does it: run a `cargo xwin build`

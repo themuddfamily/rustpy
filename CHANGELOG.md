@@ -14,6 +14,9 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ### Fixed
 
+- **Windows:** `rustpy.exe` now displays the RustPy icon in File Explorer, including in the
+  portable ZIP.
+
 - **Project (Windows):** saving settings could, in the instant the settings file was being
   replaced, be mistaken for a change outside the configuration directory, which rescanned
   the project and could queue the settings files for upload to deployment servers.

@@ -34,8 +34,8 @@ signature. Output:
   rustpy-windows-x86_64-test.zip
   --toolchain T    msvc: the x86_64-pc-windows-msvc target of official
                    releases, built with cargo-xwin, clang-cl and lld-link,
-                   with native-web-preview enabled. Needs cargo-xwin and its
-                   Microsoft CRT/SDK cache, which this script never downloads.
+                   with native-web-preview enabled. Needs llvm-rc, cargo-xwin
+                   and its Microsoft CRT/SDK cache, which this script never downloads.
                    gnu: MinGW (x86_64-pc-windows-gnu), linked with ld.lld when
                    installed. auto (default): msvc when available, else gnu.
   --opt-level N    optimization level of the workspace crates (0-3, default 2)
@@ -97,7 +97,7 @@ if [[ $toolchain == auto || ( -z $toolchain && $fast == 1 ) ]]; then
     toolchain=gnu
     if [[ -z $linker && -f $xwin_cache/xwin/DONE ]] && command -v cargo-xwin >/dev/null 2>&1 &&
             command -v clang >/dev/null 2>&1 && command -v lld-link >/dev/null 2>&1 &&
-            command -v llvm-lib >/dev/null 2>&1 &&
+            command -v llvm-lib >/dev/null 2>&1 && command -v llvm-rc >/dev/null 2>&1 &&
             rustup target list --installed | grep -qx x86_64-pc-windows-msvc; then
         toolchain=msvc
     fi
@@ -149,8 +149,13 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 
+if [[ $toolchain == gnu ]] && ! command -v x86_64-w64-mingw32-windres >/dev/null 2>&1; then
+    echo 'Missing x86_64-w64-mingw32-windres, needed to embed the icon.' >&2
+    exit 1
+fi
+
 if [[ $toolchain == msvc ]]; then
-    for tool in cargo-xwin clang lld-link llvm-lib; do
+    for tool in cargo-xwin clang lld-link llvm-lib llvm-rc; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             echo "Missing $tool, needed by --toolchain msvc." >&2
             exit 1

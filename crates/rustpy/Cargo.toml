@@ -24,6 +24,9 @@ anyhow.workspace = true
 rustpy-cli.workspace = true
 log.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.14"
+
 # Debian package built by cargo-deb (packaging/linux/build-deb.sh runs `cargo deb -p rustpy`).
 # Asset sources are relative to this crate directory; cargo-deb maps `target/release/` to the
 # real target directory (CARGO_TARGET_DIR, --target). Cargo itself ignores this section.
