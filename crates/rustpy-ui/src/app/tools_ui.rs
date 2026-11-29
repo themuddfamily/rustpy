@@ -189,7 +189,7 @@ impl IdeApp {
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     cancel = true;
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("OK").clicked() {
                         ok = true;
                     }

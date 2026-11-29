@@ -327,7 +327,7 @@ pub fn show(
                         events.push(RunCfgEvent::Changed);
                     }
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         let cfg = &store.configs[idx];
                         let runnable = validate(cfg, store, input.root).is_none();
                         if ui

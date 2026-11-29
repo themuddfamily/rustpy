@@ -267,7 +267,7 @@ impl IdeApp {
         egui::Window::new("Reload File Encoding").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             if request.convert { ui.label("Adding a UTF-8 BOM before #! can prevent direct script execution. Convert and save the current editor text anyway?"); }
             else { ui.label(format!("Reload {} as {}? Unsaved editor changes will be discarded.", request.path.display(), request.encoding.label())); }
-            ui.horizontal(|ui| { discard = ui.button(if request.convert { "Convert and save" } else { "Discard changes and reload" }).clicked(); cancel = ui.button("Cancel").clicked(); });
+            crate::theme::spacing::dialog_buttons(ui, |ui| { discard = ui.button(if request.convert { "Convert and save" } else { "Discard changes and reload" }).clicked(); cancel = ui.button("Cancel").clicked(); });
         });
         if discard {
             self.confirm_encoding_reload(request);

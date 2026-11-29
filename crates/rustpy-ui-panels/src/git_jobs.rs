@@ -391,7 +391,7 @@ impl GitJobs {
                             decision = Some(Some(p.input.clone()));
                         }
                         ui.checkbox(&mut p.remember, "Remember for this session");
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button("OK").clicked() {
                                 decision = Some(Some(p.input.clone()));
                             }
@@ -406,7 +406,7 @@ impl GitJobs {
                                 .color(theme.text_dim)
                                 .small(),
                         );
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button("Yes").clicked() {
                                 decision = Some(Some("yes".into()));
                             }
@@ -416,7 +416,7 @@ impl GitJobs {
                         });
                     }
                     PromptKind::Confirm | PromptKind::Info => {
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button("OK").clicked() {
                                 decision = Some(Some(String::new()));
                             }

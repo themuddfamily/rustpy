@@ -801,14 +801,18 @@ impl GitPanel {
                     // credential dialog used by its running hooks/signing job.
                     ui.label("The Git operation is running; credentials appear in the authentication dialog.");
                 } else {
-                    egui::Modal::new(egui::Id::new("vcs_modal_commit")).show(ui.ctx(), |ui| {
-                        ui.set_min_size(egui::vec2(800.0, 500.0));
-                        ui.heading("Commit Changes");
-                        if ui.button("Close").clicked() {
-                            self.tab = GitTab::Log;
-                        }
-                        self.local_changes(ui, theme, repo, now, &mut events);
-                    });
+                    let ctx = ui.ctx().clone();
+                    crate::theme::spacing::modal(&ctx, egui::Id::new("vcs_modal_commit")).show(
+                        &ctx,
+                        |ui| {
+                            ui.set_min_size(egui::vec2(800.0, 500.0));
+                            crate::theme::spacing::dialog_title(ui, "Commit Changes");
+                            if ui.button("Close").clicked() {
+                                self.tab = GitTab::Log;
+                            }
+                            self.local_changes(ui, theme, repo, now, &mut events);
+                        },
+                    );
                 }
             }
             GitTab::Log => self.log_workspace_ui(ui, theme, repo, &mut events),
@@ -873,7 +877,7 @@ impl GitPanel {
                             .color(theme.warning),
                     );
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui
                         .add_enabled(
                             self.busy.is_none(),

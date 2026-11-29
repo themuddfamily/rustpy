@@ -818,7 +818,7 @@ impl eframe::App for MergeApp {
                 if let Some(e) = &self.error {
                     ui.label(egui::RichText::new(e).color(theme.error));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::theme::spacing::dialog_buttons_right(ui, |ui| {
                     if ui.button("Cancel").clicked() {
                         self.cancel(&ctx);
                     }

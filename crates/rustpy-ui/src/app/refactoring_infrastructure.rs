@@ -291,7 +291,7 @@ impl IdeApp {
                 if let Some(error) = &state.error {
                     ui.colored_label(self.theme.error, error);
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     apply = ui
                         .add_enabled(
                             state.tree.conflict_count() == 0,
@@ -1259,7 +1259,7 @@ impl IdeApp {
             .open(&mut open)
             .show_modal(ctx, |ui| {
                 ui.label(format!("Undo {title} in all affected files?"));
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     undo = ui.button("Undo").clicked();
                     cancel = ui.button("Cancel").clicked();
                 });

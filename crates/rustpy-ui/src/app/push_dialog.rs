@@ -373,7 +373,7 @@ impl IdeApp {
             if let Some(e) = &st.error {
                 ui.label(egui::RichText::new(e).color(theme.error));
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Cancel").clicked() {
                         cancel = true;

@@ -451,6 +451,8 @@ fn settings_footer(
     color: egui::Color32,
 ) -> [egui::Response; 3] {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x =
+            crate::theme::spacing::scaled(ui.style(), crate::theme::spacing::BUTTON_GAP);
         let ok = ui.button(tr_static("OK"));
         let apply = ui.add_enabled(modified, egui::Button::new(tr_static("Apply")));
         let cancel = ui.button(tr_static("Cancel"));
@@ -1008,9 +1010,10 @@ impl IdeApp {
     }
 
     pub(super) fn apply_ui_font_size(&mut self, ctx: &egui::Context) {
-        self.theme.apply(ctx);
         let styles = scaled_text_styles(self.settings.appearance.ui_font_size);
         ctx.all_styles_mut(|s| s.text_styles = styles.clone());
+        // After the text styles: the dialog spacing grows with the font size.
+        self.theme.apply(ctx);
     }
 
     /// Settings to write to disk: while the Settings dialog has edits that were not
@@ -1418,7 +1421,7 @@ impl IdeApp {
                     }
                 });
             });
-            egui::Panel::bottom("settings_buttons").show_separator_line(true).show(ui, |ui| {
+            egui::Panel::bottom("settings_buttons").show_separator_line(true).frame(crate::theme::spacing::button_bar_frame(ui.style())).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let buttons = settings_footer(ui, self.settings_ui.message.as_deref(), !modified.is_empty(), theme.text_dim);
                     ok |= buttons[0].clicked();

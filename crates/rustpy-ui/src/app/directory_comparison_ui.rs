@@ -118,7 +118,7 @@ impl IdeApp {
                     .on_hover_text(state.1.display().to_string());
                 // Double-click navigates; explicit Compare chooses the directory.
                 state.0.ui(ui, &theme, false, 360.0);
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("Compare directory").clicked() {
                         chosen = Some(
                             state

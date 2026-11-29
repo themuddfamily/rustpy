@@ -100,7 +100,7 @@ impl IdeApp {
             .show_modal(ctx, |ui| {
                 ui.label(format!("Undo '{}' in {}?", request.label, request.file));
                 ui.checkbox(&mut request.do_not_ask, "Do not ask again");
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     undo = ui.button("Undo").clicked();
                     cancel = ui.button("Cancel").clicked();
                 });

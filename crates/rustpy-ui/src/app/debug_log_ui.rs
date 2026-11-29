@@ -78,7 +78,7 @@ impl IdeApp {
                 if let Some(message) = &state.message {
                     ui.colored_label(ui.visuals().warn_fg_color, message);
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     ok = ui.button(crate::i18n::tr_static("OK")).clicked();
                     cancel = ui.button(crate::i18n::tr_static("Cancel")).clicked();
                     if ui

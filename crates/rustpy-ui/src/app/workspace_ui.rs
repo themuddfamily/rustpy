@@ -448,7 +448,7 @@ impl IdeApp {
         egui::Window::new("Workspace changes were not saved").collapsible(false).resizable(false).show_modal(ctx, |ui| {
             ui.label(error);
             ui.label("Retry saving, discard this window's workspace changes, or keep the project open.");
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 if ui.button("Retry").clicked() { answer = Some(false); }
                 if ui.button("Discard Workspace Changes").clicked() { answer = Some(true); }
             });

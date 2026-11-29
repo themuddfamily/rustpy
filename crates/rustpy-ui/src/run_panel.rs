@@ -526,34 +526,41 @@ impl RunPanel {
         self.focused = focused;
         if let Some(confirm) = self.confirm {
             let mut answer = None;
-            egui::Modal::new(egui::Id::new("run-console-confirm")).show(ui.ctx(), |ui| {
-                ui.heading(match confirm {
-                    Confirmation::Rerun(_) => "Confirm rerun",
-                    Confirmation::Terminate(_) => "Terminate?",
-                });
-                ui.label(match confirm {
-                    Confirmation::Rerun(_) => {
-                        "Stop this running process and rerun its configuration?"
-                    }
-                    Confirmation::Terminate(_) => {
-                        "The process has already received an interrupt. Force termination?"
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(match confirm {
-                            Confirmation::Rerun(_) => "Rerun",
-                            Confirmation::Terminate(_) => "Terminate",
-                        })
-                        .clicked()
-                    {
-                        answer = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(false);
-                    }
-                });
-            });
+            let ctx = ui.ctx().clone();
+            crate::theme::spacing::modal(&ctx, egui::Id::new("run-console-confirm")).show(
+                &ctx,
+                |ui| {
+                    crate::theme::spacing::dialog_title(
+                        ui,
+                        match confirm {
+                            Confirmation::Rerun(_) => "Confirm rerun",
+                            Confirmation::Terminate(_) => "Terminate?",
+                        },
+                    );
+                    ui.label(match confirm {
+                        Confirmation::Rerun(_) => {
+                            "Stop this running process and rerun its configuration?"
+                        }
+                        Confirmation::Terminate(_) => {
+                            "The process has already received an interrupt. Force termination?"
+                        }
+                    });
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
+                        if ui
+                            .button(match confirm {
+                                Confirmation::Rerun(_) => "Rerun",
+                                Confirmation::Terminate(_) => "Terminate",
+                            })
+                            .clicked()
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                },
+            );
             if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 answer = Some(false);
             }

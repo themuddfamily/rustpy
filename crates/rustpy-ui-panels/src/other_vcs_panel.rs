@@ -331,7 +331,7 @@ impl OtherVcsPanel {
                         request.root.display()
                     ));
                     ui.label(format!("{} selected path(s)", request.args.paths.len()));
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui.button("Continue").clicked() {
                             events.push(Event::Run(Box::new(request.clone())));
                             self.pending = None;

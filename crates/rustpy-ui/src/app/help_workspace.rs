@@ -432,7 +432,7 @@ impl IdeApp {
         }
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Getting Started tour").open(&mut open).default_width(440.0).anchor(Align2::RIGHT_TOP,Vec2::new(-24.0,72.0)).show_modeless(ctx,|ui|{ui.strong(format!("{} / {} — {}",index+1,TOUR.len(),step.title));ui.label(step.text);if rect.is_none(){ui.label("This panel is currently hidden or absent. Show Me opens the feature using its real action.");}ui.horizontal(|ui|{if ui.button("Show Me").clicked(){action=Some(step.action);}
+        egui::Window::new("Getting Started tour").open(&mut open).default_width(440.0).anchor(Align2::RIGHT_TOP,Vec2::new(-24.0,72.0)).show_modeless(ctx,|ui|{ui.strong(format!("{} / {} — {}",index+1,TOUR.len(),step.title));ui.label(step.text);if rect.is_none(){ui.label("This panel is currently hidden or absent. Show Me opens the feature using its real action.");}crate::theme::spacing::dialog_buttons(ui, |ui|{if ui.button("Show Me").clicked(){action=Some(step.action);}
 if ui.add_enabled(index>0,egui::Button::new("Back")).clicked(){self.help_workspace.tour=Some(index-1);}
 if ui.button(if index+1==TOUR.len(){"Finish"}else{"Next"}).clicked(){self.help_workspace.tour=(index+1<TOUR.len()).then_some(index+1);}});});
         if !open {

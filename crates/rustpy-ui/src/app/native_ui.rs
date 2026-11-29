@@ -519,7 +519,7 @@ impl IdeApp {
                             ui.text_edit_singleline(&mut state.name);
                         });
                     }
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui.button("Cancel").clicked() {
                             cancelled = true;
                         }
@@ -569,7 +569,7 @@ impl IdeApp {
             let mut cancel = false;
             egui::Window::new("Replace existing file?").open(&mut open).collapsible(false).show_modal(ctx,|ui|{
                 ui.label(format!("{} already exists. Replace it with a copy of the captured editor contents?",save.path.display()));
-                ui.horizontal(|ui|{if ui.button("Cancel").clicked(){cancel=true;}
+                crate::theme::spacing::dialog_buttons(ui, |ui|{if ui.button("Cancel").clicked(){cancel=true;}
 if ui.button("Replace").clicked(){confirm=true;}});
             });
             if confirm {

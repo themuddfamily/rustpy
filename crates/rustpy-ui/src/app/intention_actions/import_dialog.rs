@@ -192,7 +192,7 @@ impl IdeApp {
                 }
                 _ => {}
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 apply = ui
                     .button(if install { "Install" } else { "Apply" })
                     .clicked();

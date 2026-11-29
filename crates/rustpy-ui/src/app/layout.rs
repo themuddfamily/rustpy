@@ -8,6 +8,7 @@
 //! while processes run; and the memory indicator in the status bar.
 
 use super::*;
+use crate::theme::spacing;
 use rustpy_settings::ToolWindowLayout;
 
 /// A tool window, for Jump to Last Tool Window.
@@ -1244,10 +1245,9 @@ impl IdeApp {
         };
         let theme = self.theme.clone();
         let mut decision: Option<bool> = None;
-        egui::Modal::new(egui::Id::new("exit_prompt")).show(ctx, |ui| {
+        spacing::modal(ctx, egui::Id::new("exit_prompt")).show(ctx, |ui| {
             ui.set_min_width(320.0);
-            ui.label(egui::RichText::new("Exit RustPy").strong().size(15.0));
-            ui.add_space(4.0);
+            spacing::dialog_title(ui, "Exit RustPy");
             let mut focusable = Vec::new();
             if prompt.processes.is_empty() {
                 ui.label("Are you sure you want to exit RustPy?");
@@ -1260,12 +1260,12 @@ impl IdeApp {
                     format!("{n} processes are still running:")
                 });
                 for p in &prompt.processes {
-                    ui.label(egui::RichText::new(format!("  • {p}")).color(theme.text));
+                    spacing::bullet(ui, egui::RichText::new(p).color(theme.text));
                 }
+                spacing::paragraph_gap(ui);
                 ui.label("Terminate and exit?");
             }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            spacing::dialog_buttons(ui, |ui| {
                 let label = if prompt.processes.is_empty() {
                     "Exit"
                 } else {
