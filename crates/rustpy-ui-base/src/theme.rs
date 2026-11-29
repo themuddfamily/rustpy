@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 pub mod custom;
+pub mod spacing;
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use rustpy_highlight::Rgb;
@@ -374,9 +375,7 @@ impl UiTheme {
         });
         ctx.set_visuals(v);
         ctx.all_styles_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-            style.spacing.button_padding = egui::vec2(8.0, 3.0);
-            style.spacing.menu_margin = egui::Margin::same(6);
+            spacing::apply(style);
         });
     }
 }

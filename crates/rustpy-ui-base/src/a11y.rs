@@ -128,7 +128,7 @@ impl DialogWindow for egui::Window<'_> {
         ctx: &egui::Context,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        let response = self.show(ctx, add_contents);
+        let response = with_dialog_title(self, ctx).show(ctx, add_contents);
         trap_window_focus(ctx, response.as_ref());
         response
     }
@@ -138,8 +138,14 @@ impl DialogWindow for egui::Window<'_> {
         ctx: &egui::Context,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        self.show(ctx, add_contents)
+        with_dialog_title(self, ctx).show(ctx, add_contents)
     }
+}
+
+/// The standard title bar: the title lines up with the dialog's content
+/// (`theme::spacing`) instead of using the content margin above and below it.
+fn with_dialog_title<'a>(window: egui::Window<'a>, ctx: &egui::Context) -> egui::Window<'a> {
+    window.title_frame(crate::theme::spacing::title_frame(&ctx.global_style()))
 }
 
 /// A button drawn with the painter (the × that closes a tab).
