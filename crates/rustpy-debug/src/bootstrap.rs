@@ -72,6 +72,20 @@ impl Drop for PendingEndpoint {
     }
 }
 
+impl PendingEndpoint {
+    /// An endpoint already published by a child, for tests that need to act
+    /// between publication and the session observing it.
+    #[cfg(test)]
+    pub(crate) fn published(result: Result<String, String>) -> Self {
+        let (sender, incoming) = unbounded();
+        sender.send(result).unwrap();
+        Self {
+            incoming,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 impl Bootstrap {
     pub(crate) fn new() -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;

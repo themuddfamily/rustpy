@@ -1,94 +1,143 @@
-//! Same-process ownership of debugpy's CLI listen ports. The OS listener must
-//! be handed off before spawning debugpy; the logical lease remains until the
-//! owning session is dropped. An unrelated external process can still race
-//! that handoff. This registry does not claim cross-process port ownership.
+//! Same-process registry of the debug adapter endpoints that live sessions use,
+//! so that two sessions of this IDE do not drive the same adapter.
+//!
+//! An endpoint is registered in one of two ways:
+//! - *Requested*: a host and port the user configured (attach to a server,
+//!   listen for a connecting debugger, a console's adapter). A second request
+//!   for an endpoint that a live session already uses is a genuine conflict and
+//!   is refused.
+//! - *Published*: the port the operating system assigned to a debugger this
+//!   IDE launched, as reported by that debugger once it is listening. The
+//!   operating system has just bound it for that debugger, so nothing else can
+//!   be listening there: any older registration of the same number is stale and
+//!   is replaced rather than rejected.
+//!
+//! A launched session registers nothing before its debugger publishes the port,
+//! so no speculative number is ever held. The registry does not claim
+//! ownership against other processes.
 
 use std::collections::HashMap;
-use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-fn leased_ports() -> &'static Mutex<HashMap<u16, usize>> {
-    static PORTS: OnceLock<Mutex<HashMap<u16, usize>>> = OnceLock::new();
-    PORTS.get_or_init(|| Mutex::new(HashMap::new()))
+type EndpointKey = (String, u16);
+
+struct Registration {
+    /// The lease generation that owns the entry; a replaced owner's leases
+    /// no longer affect it.
+    owner: u64,
+    /// Leases of that owner (a session and the child sessions it shares with).
+    holders: usize,
+}
+
+fn registry() -> &'static Mutex<HashMap<EndpointKey, Registration>> {
+    static ENDPOINTS: OnceLock<Mutex<HashMap<EndpointKey, Registration>>> = OnceLock::new();
+    ENDPOINTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lock() -> std::sync::MutexGuard<'static, HashMap<EndpointKey, Registration>> {
+    registry().lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn next_owner() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Names of the same machine compare equal: `localhost`, `127.0.0.1` and `::1`.
+fn endpoint_key(host: &str, port: u16) -> EndpointKey {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    let host = if loopback {
+        "localhost".to_owned()
+    } else {
+        host.to_ascii_lowercase()
+    };
+    (host, port)
 }
 
 pub(crate) struct DebugPortLease {
-    port: u16,
-    listener: Option<TcpListener>,
+    key: Option<EndpointKey>,
+    owner: u64,
 }
 
 impl DebugPortLease {
-    /// Logically claims an endpoint already listening in a console process.
-    pub(crate) fn claim(port: u16) -> anyhow::Result<Self> {
-        let mut ports = leased_ports().lock().unwrap_or_else(|e| e.into_inner());
+    /// A launched session whose debugger has not published its port yet.
+    pub(crate) fn unregistered() -> Self {
+        Self {
+            key: None,
+            owner: 0,
+        }
+    }
+
+    /// Registers an endpoint the user asked for; refused while another live
+    /// session uses it.
+    pub(crate) fn claim(host: &str, port: u16) -> anyhow::Result<Self> {
+        let key = endpoint_key(host, port);
+        let mut endpoints = lock();
         anyhow::ensure!(
-            !ports.contains_key(&port),
-            "Debug adapter port {port} is already owned by a session"
+            !endpoints.contains_key(&key),
+            "Debug adapter port {port} on {host} is already used by another debug session"
         );
-        ports.insert(port, 1);
+        let owner = next_owner();
+        endpoints.insert(key.clone(), Registration { owner, holders: 1 });
         Ok(Self {
-            port,
-            listener: None,
+            key: Some(key),
+            owner,
         })
     }
 
-    pub(crate) fn shared(&self) -> Self {
-        let mut ports = leased_ports()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        *ports.entry(self.port).or_default() += 1;
+    /// Registers the port a launched debugger reported after binding it. The
+    /// operating system assigned it to that live debugger, so an existing
+    /// registration of the number belongs to an endpoint that has stopped
+    /// listening, and this one takes its place.
+    pub(crate) fn published(host: &str, port: u16) -> Self {
+        let key = endpoint_key(host, port);
+        let owner = next_owner();
+        lock().insert(key.clone(), Registration { owner, holders: 1 });
         Self {
-            port: self.port,
-            listener: None,
+            key: Some(key),
+            owner,
         }
-    }
-    pub(crate) fn acquire() -> anyhow::Result<Self> {
-        Self::allocate_with(|| TcpListener::bind("127.0.0.1:0"))
     }
 
-    fn allocate_with(
-        mut bind: impl FnMut() -> std::io::Result<TcpListener>,
-    ) -> anyhow::Result<Self> {
-        let mut ports = leased_ports().lock().unwrap_or_else(|e| e.into_inner());
-        // Keep rejected OS listeners bound during allocation so the OS cannot
-        // repeatedly offer the same logically leased port. Bound the work even
-        // if all candidates conflict; no lock spans spawning or connecting.
-        let mut rejected = Vec::new();
-        for _ in 0..128 {
-            let listener = bind()?;
-            let port = listener.local_addr()?.port();
-            if let std::collections::hash_map::Entry::Vacant(entry) = ports.entry(port) {
-                entry.insert(1);
-                return Ok(Self {
-                    port,
-                    listener: Some(listener),
-                });
+    /// A lease for a child session that talks to the same adapter, keeping
+    /// the endpoint registered until both have ended.
+    pub(crate) fn shared(&self) -> Self {
+        if let Some(key) = &self.key {
+            if let Some(entry) = lock().get_mut(key) {
+                if entry.owner == self.owner {
+                    entry.holders += 1;
+                }
             }
-            rejected.push(listener);
         }
-        anyhow::bail!("Cannot allocate an unleased debug adapter port")
+        Self {
+            key: self.key.clone(),
+            owner: self.owner,
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn port(&self) -> u16 {
-        self.port
-    }
-
-    pub(crate) fn hand_off(&mut self) {
-        self.listener = None;
+    pub(crate) fn port(&self) -> Option<u16> {
+        self.key.as_ref().map(|(_, port)| *port)
     }
 }
 
 impl Drop for DebugPortLease {
     fn drop(&mut self) {
-        self.listener = None;
-        let mut ports = leased_ports()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(count) = ports.get_mut(&self.port) {
-            *count -= 1;
-            if *count == 0 {
-                ports.remove(&self.port);
+        let Some(key) = &self.key else {
+            return;
+        };
+        let mut endpoints = lock();
+        if let Some(entry) = endpoints.get_mut(key) {
+            if entry.owner == self.owner {
+                entry.holders -= 1;
+                if entry.holders == 0 {
+                    endpoints.remove(key);
+                }
             }
         }
     }
@@ -96,101 +145,92 @@ impl Drop for DebugPortLease {
 
 #[cfg(test)]
 pub(crate) fn is_leased(port: u16) -> bool {
-    leased_ports().lock().unwrap().contains_key(&port)
+    lock().contains_key(&endpoint_key("localhost", port))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+
+    /// A port number no other test in this process registers: it stays bound
+    /// for the life of the returned listener.
+    fn unique_port() -> (TcpListener, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
 
     #[test]
-    fn allocation_rejects_an_os_reoffered_live_session_port() {
-        let mut first = DebugPortLease::acquire().unwrap();
-        let port = first.port();
-        let reservation = first.listener.as_ref().unwrap().try_clone().unwrap();
-        first.hand_off();
-        // Supply a real conflicting candidate while retaining a fixture-owned
-        // physical reservation. Only the production logical lease changes;
-        // parallel OS users cannot take the port between these assertions.
-        let mut attempts = 0;
-        let second = DebugPortLease::allocate_with(|| {
-            attempts += 1;
-            if attempts == 1 {
-                reservation.try_clone()
-            } else {
-                TcpListener::bind("127.0.0.1:0")
-            }
-        })
-        .unwrap();
-        assert_eq!(attempts, 2);
-        assert_ne!(port, second.port());
-        assert!(leased_ports().lock().unwrap().contains_key(&port));
+    fn a_requested_endpoint_in_use_is_refused_until_released() {
+        let (_reserved, port) = unique_port();
+        let first = DebugPortLease::claim("127.0.0.1", port).unwrap();
+        let error = DebugPortLease::claim("localhost", port)
+            .err()
+            .expect("same endpoint under another loopback name")
+            .to_string();
+        assert!(
+            error.contains(&format!("port {port}")) && error.contains("another debug session"),
+            "{error}"
+        );
+        assert!(DebugPortLease::claim("::1", port).is_err());
         drop(first);
-        assert!(!leased_ports().lock().unwrap().contains_key(&port));
-        let reused = DebugPortLease::allocate_with(|| reservation.try_clone()).unwrap();
-        assert_eq!(reused.port(), port);
-    }
-
-    #[test]
-    fn reservation_is_held_until_handoff_and_errors_do_not_leak_it() {
-        let lease = DebugPortLease::acquire().unwrap();
-        let port = lease.port();
-        let reservation = lease.listener.as_ref().unwrap().try_clone().unwrap();
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
-        let error =
-            DebugPortLease::allocate_with(|| Err(std::io::Error::other("fixture bind error")));
-        assert!(error.is_err());
-        assert!(leased_ports().lock().unwrap().contains_key(&port));
-        drop(lease);
-        assert!(!leased_ports().lock().unwrap().contains_key(&port));
-        let reused = DebugPortLease::allocate_with(|| reservation.try_clone()).unwrap();
-        assert_eq!(reused.port(), port);
-    }
-    #[test]
-    fn exhausted_candidates_fail_after_bounded_allocation_work() {
-        let lease = DebugPortLease::acquire().unwrap();
-        let mut attempts = 0;
-        let result = DebugPortLease::allocate_with(|| {
-            attempts += 1;
-            // A real listener with a repeatedly conflicting local address,
-            // without opening an external bind race in the test fixture.
-            lease.listener.as_ref().unwrap().try_clone()
-        });
-        assert!(result.is_err());
-        assert_eq!(attempts, 128);
-        assert!(is_leased(lease.port()));
-    }
-}
-
-#[cfg(test)]
-mod console_endpoint_tests {
-    use super::*;
-
-    #[test]
-    fn attached_endpoints_have_exclusive_logical_ownership() {
-        let first = DebugPortLease::acquire().unwrap();
-        let port = first.port();
-        assert!(DebugPortLease::claim(port).is_err());
-        drop(first);
-        let attached = DebugPortLease::claim(port).unwrap();
+        assert!(!is_leased(port));
+        let again = DebugPortLease::claim("localhost", port).unwrap();
         assert!(is_leased(port));
-        assert!(DebugPortLease::claim(port).is_err());
-        drop(attached);
+        drop(again);
         assert!(!is_leased(port));
     }
-}
 
-#[cfg(test)]
-mod shared_endpoint_tests {
-    use super::*;
+    #[test]
+    fn the_same_port_on_different_hosts_is_not_a_conflict() {
+        // Two remote debug servers on their default port, e.g. two containers.
+        let first = DebugPortLease::claim("192.0.2.10", 5678).unwrap();
+        let second = DebugPortLease::claim("192.0.2.11", 5678).unwrap();
+        assert!(DebugPortLease::claim("192.0.2.10", 5678).is_err());
+        drop((first, second));
+        assert!(DebugPortLease::claim("192.0.2.10", 5678).is_ok());
+    }
+
+    #[test]
+    fn a_published_port_replaces_a_stale_registration() {
+        let (_reserved, port) = unique_port();
+        // A session whose adapter has stopped listening but which is still
+        // open, and its subprocess session.
+        let stale = DebugPortLease::claim("127.0.0.1", port).unwrap();
+        let stale_child = stale.shared();
+        let live = DebugPortLease::published("127.0.0.1", port);
+        assert_eq!(live.port(), Some(port));
+        // Ending the stale sessions does not unregister the live one.
+        drop(stale);
+        drop(stale_child);
+        assert!(is_leased(port));
+        // An explicit request for the live session's endpoint is a real conflict.
+        assert!(DebugPortLease::claim("localhost", port).is_err());
+        // A stale published registration is replaced the same way.
+        let newer = DebugPortLease::published("127.0.0.1", port);
+        drop(live);
+        assert!(is_leased(port));
+        drop(newer);
+        assert!(!is_leased(port));
+    }
+
+    #[test]
+    fn an_unpublished_launch_registers_nothing() {
+        let lease = DebugPortLease::unregistered();
+        assert_eq!(lease.port(), None);
+        let shared = lease.shared();
+        assert_eq!(shared.port(), None);
+    }
+
     #[test]
     fn subprocess_lease_outlives_parent_without_allowing_unrelated_claim() {
-        let parent = DebugPortLease::acquire().unwrap();
-        let port = parent.port();
+        let (_reserved, port) = unique_port();
+        let parent = DebugPortLease::published("127.0.0.1", port);
         let child = parent.shared();
         drop(parent);
-        assert!(DebugPortLease::claim(port).is_err());
+        assert!(DebugPortLease::claim("127.0.0.1", port).is_err());
         drop(child);
-        assert!(DebugPortLease::claim(port).is_ok());
+        assert!(DebugPortLease::claim("127.0.0.1", port).is_ok());
     }
 }
