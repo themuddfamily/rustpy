@@ -12,6 +12,12 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ## [Unreleased]
 
+### Changed
+
+- **Dialogs:** dialogs and confirmations have consistent, more comfortable spacing: wider
+  margins around their content, a title bar that lines up with it, and room above and between
+  the buttons. The spacing grows with the UI font size.
+
 ### Fixed
 
 - **Project (Windows):** saving settings could, in the instant the settings file was being

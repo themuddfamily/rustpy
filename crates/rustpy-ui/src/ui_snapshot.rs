@@ -102,6 +102,19 @@ impl Harness {
         shapes
     }
 
+    /// Settles `run_ui` and returns the paint output of the next frame (for
+    /// tests that measure the layout instead of comparing a golden).
+    pub(crate) fn settled_shapes(
+        &mut self,
+        mut run_ui: impl FnMut(&mut egui::Ui),
+    ) -> Vec<ClippedShape> {
+        for _ in 0..SETTLE_FRAMES {
+            self.frame(&mut run_ui);
+            self.time += 1.0;
+        }
+        self.frame(&mut run_ui)
+    }
+
     /// Settles `run_ui`, then renders it twice at the same instant and returns
     /// the digest; differing renders mean the surface is not snapshot-stable.
     pub(crate) fn render(&mut self, mut run_ui: impl FnMut(&mut egui::Ui)) -> String {

@@ -307,6 +307,8 @@ mod zen_mode;
 mod ai_inline;
 mod collaboration_ui;
 mod detached_tab_drag;
+#[cfg(test)]
+mod dialog_spacing_tests;
 mod editor_settings_workspace;
 mod external_tool_sessions;
 mod file_watchers;
