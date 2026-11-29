@@ -662,26 +662,85 @@ fn read_messages(stream: impl Read, tx: &Sender<Message>) -> std::io::Result<()>
     }
 }
 
+/// Loopback fixtures shared by the transport tests. Every wait is bounded, so a
+/// broken transport fails its test in seconds instead of hanging the run.
+#[cfg(test)]
+mod loopback {
+    use super::*;
+    use std::net::SocketAddr;
+
+    /// How long a fixture waits for the client to connect or send.
+    pub(super) const WAIT: Duration = Duration::from_secs(10);
+
+    /// A loopback port that stays this test's own until the test ends: bound,
+    /// so neither the OS nor a parallel test can be handed it, and not yet
+    /// listening, so a client is refused until [`ReservedPort::listen`].
+    ///
+    /// Binding port 0 and dropping the listener only names a port that was
+    /// free a moment ago; another test that binds port 0 can then be given it
+    /// and accept the client meant for this one.
+    pub(super) struct ReservedPort(socket2::Socket);
+    impl ReservedPort {
+        pub(super) fn new() -> Self {
+            use socket2::{Domain, Socket, Type};
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            socket
+                .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+                .unwrap();
+            Self(socket)
+        }
+        pub(super) fn addr(&self) -> SocketAddr {
+            self.0.local_addr().unwrap().as_socket().unwrap()
+        }
+        /// Starts listening on the same socket, so the port never changes hands.
+        pub(super) fn listen(self) -> TcpListener {
+            self.0.listen(16).unwrap();
+            self.0.into()
+        }
+    }
+
+    /// Accepts one connection within [`WAIT`] and gives the stream read and
+    /// write timeouts, so a client that never connects or never sends fails
+    /// the test with a message.
+    pub(super) fn accept(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + WAIT;
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "no client connected to {} within {WAIT:?}",
+                        listener.local_addr().unwrap()
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        };
+        // BSD and Windows sockets inherit the listener's non-blocking mode.
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_write_timeout(Some(WAIT)).unwrap();
+        stream
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::loopback::{self, ReservedPort};
     use super::*;
     use std::io::Read;
-    use std::net::TcpListener;
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
 
     /// Reads one framed message from `stream`.
     fn read_frame(reader: &mut BufReader<TcpStream>) -> Value {
         let mut len = 0;
         loop {
             let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
+            reader
+                .read_line(&mut line)
+                .expect("the client sent no complete frame header in time");
             let line = line.trim_end();
             if line.is_empty() {
                 break;
@@ -691,7 +750,9 @@ mod tests {
             }
         }
         let mut body = vec![0u8; len];
-        reader.read_exact(&mut body).unwrap();
+        reader
+            .read_exact(&mut body)
+            .expect("the client sent no complete frame body in time");
         serde_json::from_slice(&body).unwrap()
     }
 
@@ -699,10 +760,12 @@ mod tests {
     /// what was sent meanwhile arrives in order once the adapter listens.
     #[test]
     fn connect_returns_at_once_and_queues_requests_until_the_adapter_listens() {
-        let port = free_port();
+        // The port stays reserved, so the client is refused until the adapter
+        // listens and cannot reach a listener of a parallel test meanwhile.
+        let port = ReservedPort::new();
         let start = Instant::now();
         let mut client =
-            DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)).unwrap();
+            DapClient::connect(&port.addr().to_string(), Duration::from_secs(20)).unwrap();
         assert!(
             start.elapsed() < Duration::from_secs(1),
             "connect waited for the adapter: {:?}",
@@ -717,8 +780,9 @@ mod tests {
         );
         assert_eq!(client.request("attach", json!({})).unwrap(), 2);
         std::thread::sleep(Duration::from_millis(300));
-        let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
-        let (stream, _) = listener.accept().unwrap();
+        assert!(!client.is_connected(), "nothing listens on the port yet");
+        let listener = port.listen();
+        let stream = loopback::accept(&listener);
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let first = read_frame(&mut reader);
         assert_eq!(
@@ -735,8 +799,8 @@ mod tests {
         w.write_all(&body).unwrap();
         match client
             .incoming
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
+            .recv_timeout(loopback::WAIT)
+            .expect("the adapter's response never arrived")
         {
             Message::Response {
                 request_seq,
@@ -774,9 +838,8 @@ mod tests {
 
     #[test]
     fn dropping_the_client_stops_connecting() {
-        let port = free_port();
-        let client =
-            DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(60)).unwrap();
+        let port = ReservedPort::new();
+        let client = DapClient::connect(&port.addr().to_string(), Duration::from_secs(60)).unwrap();
         let incoming = client.incoming.clone();
         drop(client);
         // The attempts end long before the 60 s timeout.
@@ -793,10 +856,18 @@ mod reverse_peer_tests {
     use std::io::Read;
     #[test]
     fn reverse_pydevd_connection_uses_real_dap_framing() {
-        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = reservation.local_addr().unwrap();
-        drop(reservation);
-        let mut client = DapClient::listen(&address.to_string(), Duration::from_secs(5)).unwrap();
+        // Listen on an OS-chosen port and read it back from the client's own
+        // listener: a port named by a dropped reservation could be handed to
+        // a parallel test before the client binds it.
+        let mut client = DapClient::listen("127.0.0.1:0", Duration::from_secs(5)).unwrap();
+        let address = client
+            .listener
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("nothing has connected yet")
+            .local_addr()
+            .unwrap();
         let sequence = client
             .request("initialize", json!({"adapterID":"pydevd"}))
             .unwrap();
@@ -952,24 +1023,7 @@ mod worker_retirement_tests {
             Duration::from_secs(3),
         )
         .unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let accept_deadline = Instant::now() + Duration::from_secs(3);
-        let mut peer = loop {
-            match listener.accept() {
-                Ok((peer, _)) => {
-                    // BSD sockets inherit the listener's non-blocking mode.
-                    peer.set_nonblocking(false).unwrap();
-                    break peer;
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && Instant::now() < accept_deadline =>
-                {
-                    std::thread::yield_now()
-                }
-                Err(error) => panic!("owned DAP connection failed: {error}"),
-            }
-        };
+        let mut peer = super::loopback::accept(&listener);
         peer.set_write_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         // These tiny frames must reach the reader without Nagle/delayed-ACK
@@ -1017,7 +1071,12 @@ mod worker_retirement_tests {
     fn reader_waiting_on_a_silent_peer_stops_on_close_without_shutdown() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut peer, _) = listener.accept().unwrap();
+        let mut peer = loopback::accept(&listener);
+        assert_eq!(
+            peer.peer_addr().unwrap(),
+            stream.local_addr().unwrap(),
+            "accepted a connection of another test"
+        );
         let closed = Arc::new(AtomicBool::new(false));
         let mut reader = ClosableStream::new(stream, closed.clone());
         let (done_tx, done) = crossbeam_channel::bounded(1);

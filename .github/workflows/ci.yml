@@ -158,8 +158,13 @@ jobs:
       - name: Cancellation latency (isolated)
         if: matrix.shard == 'ui'
         run: cargo test --locked -p rustpy-ui --lib app::analysis_jobs::typing_latency_tests::an_edit_cancels_the_obsolete_analysis_of_a_five_thousand_line_file_promptly -- --exact --test-threads=1
+      # Each test binary runs under a 15-minute limit (the slowest takes under a minute),
+      # so a hung test fails its own binary, named and with its stacks on Linux, instead
+      # of holding the job until its timeout.
       - if: matrix.shard == 'rest'
-        run: cargo test --locked --workspace --exclude rustpy-ui --exclude rustpy-ui-base --exclude rustpy-ui-panels --exclude rustpy-ui-db --no-fail-fast
+        run: >-
+          cargo test --locked --workspace --exclude rustpy-ui --exclude rustpy-ui-base --exclude rustpy-ui-panels --exclude rustpy-ui-db --no-fail-fast
+          --config "target.'cfg(all())'.runner = ['${{ runner.os == 'Windows' && 'python' || 'python3' }}', '${{ github.workspace }}/scripts/ci-test-binary-timeout.py', '900']"
   build:
     strategy:
       fail-fast: false
