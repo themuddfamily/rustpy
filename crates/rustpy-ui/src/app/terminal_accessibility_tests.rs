@@ -525,7 +525,16 @@ fn header_chips_and_options_menu_replace_the_toolbar() {
         "Show command line",
         "Tool Window",
     ] {
-        assert!(node_with(&menu, None, item).is_some(), "menu item {item}");
+        // A submenu's label ends with its arrow.
+        let submenu = format!("{item} ⏵");
+        assert!(
+            node_with(&menu, None, item).is_some() || node_with(&menu, None, &submenu).is_some(),
+            "menu item {item}: {:?}",
+            menu.nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .collect::<Vec<_>>()
+        );
     }
     time += 0.1;
     press(app, &ctx, &mut time, "Show command line");
