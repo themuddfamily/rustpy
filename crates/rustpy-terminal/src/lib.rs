@@ -333,6 +333,35 @@ struct RetainedWaiter {
 }
 static RETIRING: Mutex<Vec<RetainedWaiter>> = Mutex::new(Vec::new());
 
+/// Holds a terminal's reader after its PTY reached end of output, before it
+/// reports the output drained (see [`Terminal::hold_reader_drain`]).
+#[derive(Default)]
+struct DrainGate {
+    holds: Mutex<usize>,
+    released: parking_lot::Condvar,
+}
+impl DrainGate {
+    fn wait_released(&self) {
+        let mut holds = self.holds.lock();
+        while *holds > 0 {
+            self.released.wait(&mut holds);
+        }
+    }
+}
+
+/// Keeps a terminal's reader thread alive, as a reader still consuming output
+/// would be, until dropped. For tests of retirement: unlike a second
+/// descriptor of the PTY's terminal device, which macOS revokes when the
+/// session leader exits, it holds the reader on every platform.
+#[doc(hidden)]
+pub struct ReaderDrainHold(Arc<DrainGate>);
+impl Drop for ReaderDrainHold {
+    fn drop(&mut self) {
+        *self.0.holds.lock() -= 1;
+        self.0.released.notify_all();
+    }
+}
+
 /// Poll dropped terminal owners, including hidden tabs. Never joins a live worker.
 pub fn poll_retiring_terminals() -> Vec<String> {
     let mut owners = RETIRING.lock();
@@ -363,6 +392,7 @@ pub struct Terminal {
     retirement: Arc<Retirement>,
     pid: Option<u32>,
     tracker: Arc<Mutex<integration::Tracker>>,
+    drain_gate: Arc<DrainGate>,
     pub cwd: std::path::PathBuf,
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -444,7 +474,9 @@ impl Terminal {
         let tracker = Arc::new(Mutex::new(integration::Tracker::default()));
         let exited = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let drain_gate = Arc::new(DrainGate::default());
         let reader_thread = {
+            let drain_gate = drain_gate.clone();
             let parser = parser.clone();
             let tracker = tracker.clone();
             let exited = exited.clone();
@@ -484,6 +516,7 @@ impl Terminal {
                         }
                     }
                 }
+                drain_gate.wait_released();
                 output(&std::mem::take(&mut held));
                 exited.store(true, Ordering::Release);
                 generation.fetch_add(1, Ordering::Relaxed);
@@ -535,6 +568,7 @@ impl Terminal {
             retirement,
             pid,
             tracker,
+            drain_gate,
             cwd: cwd.to_path_buf(),
             parser,
             writer,
@@ -722,6 +756,15 @@ impl Terminal {
         {
             None
         }
+    }
+
+    /// Test support: until the returned hold is dropped, the reader thread
+    /// stays alive after the PTY's output ends, so the terminal (and a
+    /// dropped one in [`poll_retiring_terminals`]) cannot finish retiring.
+    #[doc(hidden)]
+    pub fn hold_reader_drain(&self) -> ReaderDrainHold {
+        *self.drain_gate.holds.lock() += 1;
+        ReaderDrainHold(self.drain_gate.clone())
     }
 
     pub fn is_alive(&mut self) -> bool {
@@ -951,6 +994,58 @@ mod workspace_regressions {
         );
         assert!(state.stamp.lock().contains("reaped=true"));
         poll_retiring_terminals();
+    }
+
+    /// A reader that is still alive after the child is reaped keeps the
+    /// terminal, live or dropped, from reporting that it retired.
+    #[test]
+    fn held_reader_keeps_reaped_terminal_and_dropped_owner_pending() {
+        for dropped in [false, true] {
+            let mut terminal = waiting_shell();
+            let hold = terminal.hold_reader_drain();
+            let owner = terminal
+                .lifecycle_stamp()
+                .split(':')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(":");
+            terminal.kill();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !terminal.lifecycle_stamp().contains("reaped=true")
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let pending = |terminal: &mut Option<Terminal>| match terminal {
+                Some(terminal) => terminal.is_alive(),
+                None => poll_retiring_terminals()
+                    .iter()
+                    .any(|stamp| stamp.starts_with(&owner)),
+            };
+            let stamp = terminal.lifecycle_stamp();
+            assert!(stamp.contains("reaped=true"), "{stamp}");
+            let mut terminal = Some(terminal);
+            if dropped {
+                terminal = None;
+            }
+            // Long enough for the waiter to have polled many times.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(
+                pending(&mut terminal),
+                "retired with a live reader: {stamp}"
+            );
+            if let Some(terminal) = &terminal {
+                assert!(terminal.lifecycle_stamp().contains("reader-drained=false"));
+            }
+            drop(hold);
+            while pending(&mut terminal) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!pending(&mut terminal), "released reader did not retire");
+            if let Some(terminal) = &terminal {
+                assert!(terminal.lifecycle_stamp().contains("reader-drained=true"));
+            }
+        }
     }
 
     /// A shell that exits by itself must also finish: on Windows the reader
