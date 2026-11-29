@@ -5803,6 +5803,7 @@ dependencies = [
  "rustpy-text",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "which",
 ]
