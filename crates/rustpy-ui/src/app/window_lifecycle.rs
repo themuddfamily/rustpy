@@ -1187,34 +1187,15 @@ mod tests {
             .open_command(
                 "retirement barrier",
                 "/bin/sh",
-                &["-c".into(), "tty; exec sleep 30".into()],
+                &["-c".into(), "exec sleep 30".into()],
                 root.path(),
                 &[],
             )
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let slave = loop {
-            if let Some(path) = app.terminal_panel.tabs[0]
-                .terminal
-                .contents()
-                .lines()
-                .map(str::trim)
-                .find(|line| line.starts_with("/dev/"))
-            {
-                break std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(path)
-                    .unwrap();
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "terminal did not publish its slave device"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        // This separately owned slave descriptor is a real deterministic EOF
-        // barrier. Killing the owned child cannot retire the reader until released.
+        // The barrier keeps the terminal's reader thread alive after its output
+        // ends, until released. (A second descriptor of the PTY's terminal device
+        // is no barrier: macOS revokes it when the session leader exits.)
+        let reader = app.terminal_panel.tabs[0].terminal.hold_reader_drain();
         let owner = app.terminal_panel.tabs[0]
             .terminal
             .lifecycle_stamp()
@@ -1245,6 +1226,19 @@ mod tests {
             app.terminal_retirement_pending(&context),
             "Stop request alone cannot authorize close"
         );
+        // Only the reader remains once the owned child is reaped.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.terminal_panel.tabs[0]
+            .terminal
+            .lifecycle_stamp()
+            .contains("reaped=true")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stopped terminal child was not reaped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         for dropped in [false, true] {
             if dropped {
                 app.terminal_panel.close(0);
@@ -1263,7 +1257,7 @@ mod tests {
                 .any(|command| matches!(command, egui::ViewportCommand::Close)));
             output.drop_without_applying_deltas();
         }
-        drop(slave);
+        drop(reader);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while rustpy_terminal::poll_retiring_terminals()
             .iter()
