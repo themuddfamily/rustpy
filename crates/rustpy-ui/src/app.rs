@@ -9762,10 +9762,18 @@ impl IdeApp {
     }
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
-        self.tool_window_gear(
-            ui,
-            layout::ToolRef::Bottom(self.bottom.unwrap_or(BottomTool::Run)),
-        );
+        let terminal_header =
+            self.bottom == Some(BottomTool::Terminal) && self.terminal_header_available();
+        if terminal_header {
+            let theme = self.theme.clone();
+            let (directory, env) = self.terminal_launch_context();
+            self.terminal_tool_header(ui, &theme, &directory, &env);
+        } else {
+            self.tool_window_gear(
+                ui,
+                layout::ToolRef::Bottom(self.bottom.unwrap_or(BottomTool::Run)),
+            );
+        }
         let terminal_announcement_owner =
             self.component_menu_owner_available(false) && self.editor_accessibility.owner.is_none();
         self.terminal_panel
@@ -9792,36 +9800,42 @@ impl IdeApp {
         // repository), and that height would be saved with the project's layout.
         ui.set_min_height(ui.available_height());
         let theme = self.theme.clone();
-        ui.horizontal(|ui| {
-            for tool in self.legacy_bottom_tool_tabs() {
-                if ui.selectable_label(current == tool, tool.title()).clicked() {
-                    self.bottom = Some(tool);
+        let legacy_tabs = self.legacy_bottom_tool_tabs();
+        // The Terminal's header row already holds everything (hide, and the
+        // tool window options in its options menu) unless the legacy tool
+        // tabs need a row of their own.
+        if !(terminal_header && legacy_tabs.is_empty()) {
+            ui.horizontal(|ui| {
+                for tool in legacy_tabs {
+                    if ui.selectable_label(current == tool, tool.title()).clicked() {
+                        self.bottom = Some(tool);
+                    }
                 }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("—").icon_hint("Hide (Shift+Escape)").clicked() {
-                    self.bottom = None;
-                }
-                if ui
-                    .selectable_label(self.floating_bottom, "⧉")
-                    .icon_hint(if self.floating_bottom {
-                        "Dock the tool window"
-                    } else {
-                        "Float the tool window in its own window"
-                    })
-                    .clicked()
-                {
-                    self.toggle_tool_window_floating_keyboard(ui.ctx());
-                }
-                if ui
-                    .selectable_label(self.bottom_maximized, "▭")
-                    .icon_hint("Maximize / restore the tool window")
-                    .clicked()
-                {
-                    self.toggle_tool_window_maximized_keyboard(ui.ctx());
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("—").icon_hint("Hide (Shift+Escape)").clicked() {
+                        self.bottom = None;
+                    }
+                    if ui
+                        .selectable_label(self.floating_bottom, "⧉")
+                        .icon_hint(if self.floating_bottom {
+                            "Dock the tool window"
+                        } else {
+                            "Float the tool window in its own window"
+                        })
+                        .clicked()
+                    {
+                        self.toggle_tool_window_floating_keyboard(ui.ctx());
+                    }
+                    if ui
+                        .selectable_label(self.bottom_maximized, "▭")
+                        .icon_hint("Maximize / restore the tool window")
+                        .clicked()
+                    {
+                        self.toggle_tool_window_maximized_keyboard(ui.ctx());
+                    }
+                });
             });
-        });
+        }
         ui.separator();
         self.measurement_selector(ui, current);
         match current {

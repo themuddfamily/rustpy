@@ -35,6 +35,8 @@ impl IdeApp {
             });
         for (label, value) in [
             ("Shell integration", &mut p.shell_integration),
+            ("Show command blocks", &mut p.show_command_blocks),
+            ("Show command line", &mut p.show_command_line),
             ("Show separators between blocks", &mut p.block_separators),
             ("Run commands with IDE features", &mut p.smart_commands),
             (
@@ -213,6 +215,46 @@ if ui.button("Remove").clicked(){remove=Some(index);}});
         }
         let _ = self.settings.save();
     }
+    /// Whether the Terminal tool window shows its compact header (title,
+    /// session chips and options menu) instead of the plain tool window row.
+    pub(super) fn terminal_header_available(&self) -> bool {
+        self.builtin_plugin_enabled("terminal")
+            && !self.project_safe_mode()
+            && !self.terminal_panel.detached
+            && !((self.interpreter_discovery_pending() || self.terminal_on_start.is_some())
+                && self.terminal_panel.tab_count() == 0)
+    }
+    /// Where new sessions of the tool window start, and their environment.
+    pub(super) fn terminal_launch_context(&self) -> (PathBuf, Vec<(String, String)>) {
+        let start = &self.settings.terminal.preferences.start_directory;
+        let directory = if start.is_empty() {
+            self.project
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+        } else {
+            PathBuf::from(start)
+        };
+        let env = crate::terminal_panel::terminal_env(
+            self.settings.terminal.activate_virtualenv,
+            self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
+        );
+        (directory, env)
+    }
+    /// Keeps what the terminal's options menu changed: the profile for new
+    /// sessions, and the two optional rows (saved at once).
+    pub(super) fn sync_terminal_view_options(&mut self) {
+        let panel = &self.terminal_panel.preferences;
+        let prefs = &mut self.settings.terminal.preferences;
+        prefs.selected_profile.clone_from(&panel.selected_profile);
+        if (prefs.show_command_blocks, prefs.show_command_line)
+            != (panel.show_command_blocks, panel.show_command_line)
+        {
+            prefs.show_command_blocks = panel.show_command_blocks;
+            prefs.show_command_line = panel.show_command_line;
+            let _ = self.settings.save();
+        }
+    }
     pub(super) fn terminal_tool_window(
         &mut self,
         ui: &mut egui::Ui,
@@ -249,8 +291,10 @@ if ui.button("Remove").clicked(){remove=Some(index);}});
                 self.terminal_panel.detached = false;
             }
         } else {
-            self.terminal_panel.ui(ui, theme, mono, &directory, env);
+            self.terminal_panel
+                .content_ui(ui, theme, mono, &directory, env);
         }
+        self.sync_terminal_view_options();
         self.consume_terminal_events();
     }
     pub(super) fn detached_terminal_window(&mut self, ctx: &egui::Context) {
@@ -296,6 +340,7 @@ if ui.button("Remove").clicked(){remove=Some(index);}});
         if reattach {
             self.terminal_panel.detached = false;
         }
+        self.sync_terminal_view_options();
         self.consume_terminal_events();
     }
     fn consume_terminal_events(&mut self) {

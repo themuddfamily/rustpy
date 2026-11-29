@@ -28,6 +28,10 @@ Python Console is an interpreter session; Terminal is a shell/PTY session. They
 have separate histories, state and command semantics. Terminal shell integration
 is shell/platform dependent. Closing or stopping a live session must retire its
 owned process tree. A rendered prompt or cancellation flag is not proof of exit.
+The Terminal header shows one chip per session (Delete or its × closes it, the
+context menu renames or splits it) and + for a new session. The ⚙ options menu
+holds splitting, Find (Ctrl+F), Clear (Ctrl+L), Scroll to end, floating, the
+profile for new sessions and the Show command blocks / Show command line toggles.
 
 External Tools and File Watchers capture program, argv, macros, working directory,
 scope and environment before dispatch. Project/global watcher definitions merge

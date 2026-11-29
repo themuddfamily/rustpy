@@ -639,144 +639,181 @@ impl IdeApp {
         let id = tool_ref_id(tool);
         ui.horizontal(|ui| {
             ui.strong(self.tool_display_title(&id));
-            ui.menu_button("⚙", |ui| {
+            ui.menu_button("⚙", |ui| self.tool_window_options(ui, tool));
+            self.tool_window_hide_button(ui, tool);
+        });
+    }
+    /// The Terminal's header: its title, the session chips and +, then one
+    /// options menu (the session actions, view toggles and, in a submenu,
+    /// the tool window options every tool window has) and the hide button.
+    pub(super) fn terminal_tool_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &crate::theme::UiTheme,
+        cwd: &Path,
+        env: &[(String, String)],
+    ) {
+        let tool = ToolRef::Bottom(BottomTool::Terminal);
+        let id = tool_ref_id(tool);
+        ui.horizontal(|ui| {
+            ui.strong(self.tool_display_title(&id));
+            ui.add_space(6.0);
+            self.terminal_panel.tabs_ui(ui, theme, cwd, env);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.tool_window_hide_button(ui, tool);
+                let menu = ui.menu_button(crate::terminal_panel::OPTIONS_GLYPH, |ui| {
+                    self.terminal_panel.options_menu(ui, cwd, env);
+                    ui.separator();
+                    ui.menu_button(crate::i18n::tr_static("Tool Window"), |ui| {
+                        self.tool_window_options(ui, tool)
+                    });
+                });
+                menu.response
+                    .icon_hint(crate::i18n::tr_static(crate::terminal_panel::OPTIONS_NAME));
+            });
+        });
+        self.sync_terminal_view_options();
+    }
+    fn tool_window_hide_button(&mut self, ui: &mut egui::Ui, tool: ToolRef) {
+        let id = tool_ref_id(tool);
+        if ui
+            .small_button("—")
+            .on_hover_text("Hide tool window")
+            .clicked()
+        {
+            self.hide_framework_tool(&id);
+            self.focus_editor = true;
+        }
+    }
+    /// The gear menu of a tool window.
+    fn tool_window_options(&mut self, ui: &mut egui::Ui, tool: ToolRef) {
+        let id = tool_ref_id(tool);
+        if ui
+            .button("Widen Tool Window")
+            .on_hover_text(self.keymap.shortcut_text(Action::WidenToolWindow))
+            .clicked()
+        {
+            self.tool_window_action(Action::WidenToolWindow, ui.ctx());
+            ui.close();
+        }
+        match tool {
+            ToolRef::Left(LeftTool::Project) => {
+                let changed = ui
+                    .checkbox(
+                        &mut self.settings.editor.autoscroll_from_source,
+                        "Autoscroll from source",
+                    )
+                    .changed()
+                    | ui.checkbox(
+                        &mut self.settings.editor.autoscroll_to_source,
+                        "Autoscroll to source",
+                    )
+                    .changed();
+                if changed {
+                    let _ = self.settings.save();
+                }
+            }
+            ToolRef::Left(LeftTool::Structure) => {
+                let changed = ui
+                    .checkbox(
+                        &mut self.settings.editor.structure.autoscroll_from_source,
+                        "Autoscroll from source",
+                    )
+                    .changed()
+                    | ui.checkbox(
+                        &mut self.settings.editor.structure.autoscroll_to_source,
+                        "Autoscroll to source",
+                    )
+                    .changed();
+                if changed {
+                    let _ = self.settings.save();
+                }
+            }
+            _ => {}
+        }
+        let placement = self.layout.tools.saved.placement(&id);
+        ui.menu_button("View Mode", |ui| {
+            for mode in Mode::ALL {
                 if ui
-                    .button("Widen Tool Window")
-                    .on_hover_text(self.keymap.shortcut_text(Action::WidenToolWindow))
+                    .selectable_label(placement.mode == mode, mode.label())
                     .clicked()
                 {
-                    self.tool_window_action(Action::WidenToolWindow, ui.ctx());
+                    self.tool_mode(tool, mode);
                     ui.close();
                 }
-                match tool {
-                    ToolRef::Left(LeftTool::Project) => {
-                        let changed = ui
-                            .checkbox(
-                                &mut self.settings.editor.autoscroll_from_source,
-                                "Autoscroll from source",
-                            )
-                            .changed()
-                            | ui.checkbox(
-                                &mut self.settings.editor.autoscroll_to_source,
-                                "Autoscroll to source",
-                            )
-                            .changed();
-                        if changed {
-                            let _ = self.settings.save();
-                        }
-                    }
-                    ToolRef::Left(LeftTool::Structure) => {
-                        let changed = ui
-                            .checkbox(
-                                &mut self.settings.editor.structure.autoscroll_from_source,
-                                "Autoscroll from source",
-                            )
-                            .changed()
-                            | ui.checkbox(
-                                &mut self.settings.editor.structure.autoscroll_to_source,
-                                "Autoscroll to source",
-                            )
-                            .changed();
-                        if changed {
-                            let _ = self.settings.save();
-                        }
-                    }
-                    _ => {}
-                }
-                let placement = self.layout.tools.saved.placement(&id);
-                ui.menu_button("View Mode", |ui| {
-                    for mode in Mode::ALL {
-                        if ui
-                            .selectable_label(placement.mode == mode, mode.label())
-                            .clicked()
-                        {
-                            self.tool_mode(tool, mode);
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button("Move to", |ui| {
-                    for slot in Slot::ALL {
-                        if ui
-                            .selectable_label(placement.slot == slot, slot.label())
-                            .clicked()
-                        {
-                            self.layout.tools.saved.placement_mut(&id).slot = slot;
-                            self.layout.tools.saved.selected.insert(slot, id.clone());
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button("Split and move", |ui| {
-                    for slot in Slot::ALL {
-                        if ui.button(slot.label()).clicked() {
-                            for visible in self.framework_visible() {
-                                if visible != id && !self.layout.tools.saved.open.contains(&visible)
-                                {
-                                    self.layout.tools.saved.open.push(visible);
-                                }
-                            }
-                            self.layout.tools.saved.placement_mut(&id).slot = slot;
-                            self.open_framework_tool(&id);
-                            ui.close();
-                        }
-                    }
-                });
-                ui.checkbox(&mut self.layout.tools.saved.group_tabs, "Group tabs");
-                ui.checkbox(
-                    &mut self.layout.tools.saved.side_by_side,
-                    "Side-by-side layout",
-                );
-                ui.checkbox(
-                    &mut self.layout.tools.saved.wide,
-                    "Widescreen tool window layout",
-                );
-                ui.checkbox(
-                    &mut self.layout.tools.saved.placement_mut(&id).pinned,
-                    "Pin tab",
-                );
-                ui.label("Rename tab");
-                ui.text_edit_singleline(&mut self.layout.tools.saved.placement_mut(&id).title);
-                let mut color = placement.color.unwrap_or([120, 160, 220]);
-                if ui.color_edit_button_srgb(&mut color).changed() {
-                    self.layout.tools.saved.placement_mut(&id).color = Some(color);
-                }
-                if ui.button("Reset tab color").clicked() {
-                    self.layout.tools.saved.placement_mut(&id).color = None;
-                }
-                if ui.button("Close other tool tabs").clicked() {
-                    for other in self.framework_visible() {
-                        if other != id && !self.layout.tools.saved.placement(&other).pinned {
-                            self.hide_framework_tool(&other);
-                        }
-                    }
-                    ui.close();
-                }
-                if ui.button("Remove from Sidebar").clicked() {
-                    self.layout.tools.saved.placement_mut(&id).sidebar = false;
-                    self.hide_framework_tool(&id);
-                    ui.close();
-                }
-                if ui.button("Maximize / Restore").clicked() {
-                    self.focus_editor = false;
-                    self.layout.tools.saved.maximized =
-                        if self.layout.tools.saved.maximized.as_deref() == Some(id.as_str()) {
-                            None
-                        } else {
-                            Some(id.clone())
-                        };
-                    ui.close();
-                }
-            });
-            if ui
-                .small_button("—")
-                .on_hover_text("Hide tool window")
-                .clicked()
-            {
-                self.hide_framework_tool(&id);
-                self.focus_editor = true;
             }
         });
+        ui.menu_button("Move to", |ui| {
+            for slot in Slot::ALL {
+                if ui
+                    .selectable_label(placement.slot == slot, slot.label())
+                    .clicked()
+                {
+                    self.layout.tools.saved.placement_mut(&id).slot = slot;
+                    self.layout.tools.saved.selected.insert(slot, id.clone());
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Split and move", |ui| {
+            for slot in Slot::ALL {
+                if ui.button(slot.label()).clicked() {
+                    for visible in self.framework_visible() {
+                        if visible != id && !self.layout.tools.saved.open.contains(&visible) {
+                            self.layout.tools.saved.open.push(visible);
+                        }
+                    }
+                    self.layout.tools.saved.placement_mut(&id).slot = slot;
+                    self.open_framework_tool(&id);
+                    ui.close();
+                }
+            }
+        });
+        ui.checkbox(&mut self.layout.tools.saved.group_tabs, "Group tabs");
+        ui.checkbox(
+            &mut self.layout.tools.saved.side_by_side,
+            "Side-by-side layout",
+        );
+        ui.checkbox(
+            &mut self.layout.tools.saved.wide,
+            "Widescreen tool window layout",
+        );
+        ui.checkbox(
+            &mut self.layout.tools.saved.placement_mut(&id).pinned,
+            "Pin tab",
+        );
+        ui.label("Rename tab");
+        ui.text_edit_singleline(&mut self.layout.tools.saved.placement_mut(&id).title);
+        let mut color = placement.color.unwrap_or([120, 160, 220]);
+        if ui.color_edit_button_srgb(&mut color).changed() {
+            self.layout.tools.saved.placement_mut(&id).color = Some(color);
+        }
+        if ui.button("Reset tab color").clicked() {
+            self.layout.tools.saved.placement_mut(&id).color = None;
+        }
+        if ui.button("Close other tool tabs").clicked() {
+            for other in self.framework_visible() {
+                if other != id && !self.layout.tools.saved.placement(&other).pinned {
+                    self.hide_framework_tool(&other);
+                }
+            }
+            ui.close();
+        }
+        if ui.button("Remove from Sidebar").clicked() {
+            self.layout.tools.saved.placement_mut(&id).sidebar = false;
+            self.hide_framework_tool(&id);
+            ui.close();
+        }
+        if ui.button("Maximize / Restore").clicked() {
+            self.focus_editor = false;
+            self.layout.tools.saved.maximized =
+                if self.layout.tools.saved.maximized.as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id.clone())
+                };
+            ui.close();
+        }
     }
     /// Window › Layouts: the layout actions (also in Find Action and the
     /// keymap) plus one Restore / Delete row per named layout.

@@ -1284,5 +1284,19 @@
   "Inherit style": "Наследовать стиль",
   "Run configuration": "Конфигурация запуска",
   "Plugin version": "Версия плагина",
-  "Destination": "Назначение"
+  "Destination": "Назначение",
+  "Split right": "Разделить вправо",
+  "Split down": "Разделить вниз",
+  "Scroll to end": "Прокрутить в конец",
+  "Float in a separate window": "Открепить в отдельное окно",
+  "New session": "Новый сеанс",
+  "New session with profile": "Новый сеанс с профилем",
+  "Close session": "Закрыть сеанс",
+  "Profile for new sessions": "Профиль для новых сеансов",
+  "Show command blocks": "Показывать блоки команд",
+  "Show command line": "Показывать командную строку",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "Требуется интеграция с оболочкой и движок блоков команд (Настройки, Инструменты, Терминал)",
+  "Terminal options": "Параметры терминала",
+  "Close {name}": "Закрыть {name}",
+  "Tool Window": "Окно инструментов"
 }

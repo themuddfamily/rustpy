@@ -1922,5 +1922,19 @@
   "Inherit style": "Inherit style",
   "Run configuration": "Run configuration",
   "Plugin version": "Plugin version",
-  "Destination": "Destination"
+  "Destination": "Destination",
+  "Split right": "Split right",
+  "Split down": "Split down",
+  "Scroll to end": "Scroll to end",
+  "Float in a separate window": "Float in a separate window",
+  "New session": "New session",
+  "New session with profile": "New session with profile",
+  "Close session": "Close session",
+  "Profile for new sessions": "Profile for new sessions",
+  "Show command blocks": "Show command blocks",
+  "Show command line": "Show command line",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)",
+  "Terminal options": "Terminal options",
+  "Close {name}": "Close {name}",
+  "Tool Window": "Tool Window"
 }

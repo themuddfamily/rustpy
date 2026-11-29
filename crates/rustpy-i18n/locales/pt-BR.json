@@ -1270,5 +1270,19 @@
   "Inherit style": "Herdar estilo",
   "Run configuration": "Configuração de execução",
   "Plugin version": "Versão do plugin",
-  "Destination": "Destino"
+  "Destination": "Destino",
+  "Split right": "Dividir à direita",
+  "Split down": "Dividir abaixo",
+  "Scroll to end": "Rolar até o fim",
+  "Float in a separate window": "Flutuar em uma janela separada",
+  "New session": "Nova sessão",
+  "New session with profile": "Nova sessão com perfil",
+  "Close session": "Fechar sessão",
+  "Profile for new sessions": "Perfil para novas sessões",
+  "Show command blocks": "Mostrar blocos de comandos",
+  "Show command line": "Mostrar linha de comando",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "Requer integração com o shell e o mecanismo de blocos de comandos (Configurações, Ferramentas, Terminal)",
+  "Terminal options": "Opções do terminal",
+  "Close {name}": "Fechar {name}",
+  "Tool Window": "Janela de ferramenta"
 }

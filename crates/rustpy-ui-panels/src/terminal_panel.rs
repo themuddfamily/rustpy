@@ -1,7 +1,7 @@
 //! Terminal tool window: renders vt100 screens, forwards keyboard input,
 //! manages multiple shell tabs (roadmap §6 "Terminal").
 
-use crate::a11y::AccessibleCombo;
+use crate::a11y::Accessible;
 use std::path::Path;
 
 use egui::{Align2, Color32, EventFilter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
@@ -20,7 +20,13 @@ pub struct TerminalTab {
     pub profile: String,
     pub renamed: bool,
     pub terminal: Terminal,
+    /// The shell's own title (OSC 0/2) unless renamed; announced and saved.
     pub title: String,
+    /// Short name shown on the tab chip: the profile or tab name, the
+    /// command's file stem, or the name the user gave the tab.
+    pub name: String,
+    /// The full command line, shown in the chip's tooltip.
+    pub command: String,
     pub id: u64,
     last_generation: u64,
     /// Mouse selection in buffer coordinates (lines counted from the oldest
@@ -242,6 +248,18 @@ pub enum TerminalEvent {
     PythonConsole,
 }
 
+/// Inner padding of the terminal surface, so text never touches its edges.
+const SURFACE_PAD_X: f32 = 12.0;
+const SURFACE_PAD_TOP: f32 = 8.0;
+const SURFACE_PAD_BOTTOM: f32 = 4.0;
+
+/// The options menu button at the end of the header row and its name.
+pub const OPTIONS_GLYPH: &str = "⚙";
+pub const OPTIONS_NAME: &str = "Terminal options";
+
+/// Longest chip label before it is shortened with an ellipsis.
+const CHIP_LABEL_CHARS: usize = 24;
+
 const ANSI: [Color32; 16] = [
     Color32::from_rgb(0x00, 0x00, 0x00),
     Color32::from_rgb(0xCD, 0x31, 0x31),
@@ -416,7 +434,8 @@ impl TerminalPanel {
         } else {
             self.preferences.tab_name.clone()
         };
-        self.push_tab(t, title);
+        let command = command_line(&plan.program, &plan.args);
+        self.push_tab(t, title, command);
         Ok(())
     }
 
@@ -430,12 +449,17 @@ impl TerminalPanel {
         env: &[(String, String)],
     ) -> anyhow::Result<()> {
         let t = Terminal::spawn_command(program, args, cwd, env, 120, 30)?;
-        self.push_tab(t, title.to_string());
+        self.push_tab(t, title.to_string(), command_line(program, args));
         Ok(())
     }
 
-    fn push_tab(&mut self, t: Terminal, title: String) {
+    fn push_tab(&mut self, t: Terminal, title: String, command: String) {
         self.next_id += 1;
+        let name = if title.trim().is_empty() {
+            short_name(&command)
+        } else {
+            title.clone()
+        };
         self.tabs.push(TerminalTab {
             last_bells: 0,
             group: self.next_id,
@@ -444,6 +468,8 @@ impl TerminalPanel {
             renamed: false,
             terminal: t,
             title,
+            name,
+            command,
             id: self.next_id,
             last_generation: 0,
             selection: None,
@@ -536,7 +562,7 @@ impl TerminalPanel {
         self.tabs
             .iter()
             .map(|t| rustpy_settings::terminal::SavedTab {
-                title: t.title.clone(),
+                title: t.name.clone(),
                 cwd: t.terminal.current_directory(),
                 local_directory: t.terminal.cwd.clone(),
                 profile: t.profile.clone(),
@@ -574,6 +600,7 @@ impl TerminalPanel {
             if self.open(cwd, env).is_ok() {
                 let tab = self.tabs.last_mut().unwrap();
                 tab.title = saved.title.clone();
+                tab.name = saved.title.clone();
                 tab.renamed = true;
                 tab.group = saved.group;
                 tab.vertical = saved.vertical;
@@ -607,6 +634,8 @@ impl TerminalPanel {
             .any(|entry| entry.eq_ignore_ascii_case(&text))
     }
 
+    /// The whole tool window content for a host without a header of its own
+    /// (the separate terminal window): the header row, then the sessions.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -615,99 +644,99 @@ impl TerminalPanel {
         cwd: &Path,
         env: &[(String, String)],
     ) {
-        // Tabs row.
+        ui.horizontal(|ui| {
+            ui.strong(crate::i18n::tr_static("Terminal"));
+            self.tabs_ui(ui, theme, cwd, env);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let menu = ui.menu_button(OPTIONS_GLYPH, |ui| self.options_menu(ui, cwd, env));
+                menu.response
+                    .icon_hint(crate::i18n::tr_static(OPTIONS_NAME));
+            });
+        });
+        ui.separator();
+        self.content_ui(ui, theme, mono, cwd, env);
+    }
+
+    /// The session tabs of the header row: one chip per session (its short
+    /// name and a close button), then + for a new session and, with several
+    /// profiles, ▾ to start one with a chosen profile.
+    pub fn tabs_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        cwd: &Path,
+        env: &[(String, String)],
+    ) {
         let mut close: Option<usize> = None;
         let mut reorder = None;
         let mut split = None;
-        ui.horizontal(|ui| {
-            for (i, t) in self.tabs.iter().enumerate() {
-                let resp = ui.selectable_label(i == self.active, &t.title);
-                if resp.clicked() {
-                    self.active = i;
-                    self.want_focus = true;
-                }
-                if resp.middle_clicked() {
-                    close = Some(i);
-                }
-                let drag = ui.interact(resp.rect, resp.id.with("drag"), Sense::drag());
-                if drag.drag_started() {
-                    self.drag_tab = Some(t.id);
-                }
-                if resp.hovered() && ui.input(|input| input.pointer.any_released()) {
-                    if let Some(id) = self.drag_tab.take() {
+        for (i, t) in self.tabs.iter().enumerate() {
+            let chip = tab_chip(ui, theme, t, i == self.active);
+            let resp = &chip.select;
+            if resp.clicked() {
+                self.active = i;
+                self.want_focus = true;
+            }
+            if resp.middle_clicked()
+                || chip.close.clicked()
+                || (resp.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Delete)))
+            {
+                close = Some(i);
+            }
+            if resp.drag_started() {
+                self.drag_tab = Some(t.id);
+            }
+            if resp.hovered() && ui.input(|input| input.pointer.any_released()) {
+                if let Some(id) = self.drag_tab.take() {
+                    if id != t.id {
                         reorder = Some((id, t.id));
                     }
                 }
-                resp.context_menu(|ui| {
-                    if ui.button("Rename").clicked() {
-                        self.rename = Some((t.id, t.title.clone()));
-                        ui.close();
-                    }
-                    if ui.button("Split right").clicked() {
-                        split = Some((i, false));
-                        ui.close();
-                    }
-                    if ui.button("Split down").clicked() {
-                        split = Some((i, true));
-                        ui.close();
-                    }
-                    if ui.button("Close").clicked() {
-                        close = Some(i);
-                        ui.close();
-                    }
-                });
             }
-            if ui.button("+").on_hover_text("New session").clicked() {
-                let r = match self.new_tab_command.clone() {
-                    Some((title, prog, args)) => self.open_command(&title, &prog, &args, cwd, env),
-                    None => self.open(cwd, env),
-                };
-                if let Err(e) = r {
-                    log::error!("cannot open terminal: {e}");
+            crate::a11y::keyboard_context_menu(resp, self.announcement_owner).show(|ui| {
+                if ui.button(crate::i18n::tr_static("Rename")).clicked() {
+                    self.rename = Some((t.id, t.name.clone()));
+                    ui.close();
                 }
-            }
-            if !self.tabs.is_empty() && ui.button("×").on_hover_text("Close session").clicked() {
-                close = Some(self.active);
-            }
-            if ui.small_button("Split →").clicked() {
-                split = Some((self.active, false));
-            }
-            if ui.small_button("Split ↓").clicked() {
-                split = Some((self.active, true));
-            }
-            if ui.small_button("Find").clicked() {
-                self.searching = !self.searching;
-            }
-            if ui.small_button("Clear").clicked() {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.terminal.clear();
-                    tab.selection = None;
+                if ui.button(crate::i18n::tr_static("Split right")).clicked() {
+                    split = Some((i, false));
+                    ui.close();
                 }
-            }
-            if ui.small_button("End").clicked() {
-                if let Some(tab) = self.tabs.get(self.active) {
-                    tab.terminal.scroll_to_bottom();
+                if ui.button(crate::i18n::tr_static("Split down")).clicked() {
+                    split = Some((i, true));
+                    ui.close();
                 }
-            }
-            if ui.small_button("Float").clicked() {
-                self.detached = !self.detached;
-            }
-            if ui.small_button("Python Console").clicked() {
-                self.events.push(TerminalEvent::PythonConsole);
-            }
-            egui::ComboBox::from_id_salt(ui.id().with("terminal-profile"))
-                .selected_text(&self.preferences.selected_profile)
-                .show_ui(ui, |ui| {
-                    for profile in &self.preferences.profiles {
-                        ui.selectable_value(
-                            &mut self.preferences.selected_profile,
-                            profile.name.clone(),
-                            &profile.name,
-                        );
+                if ui.button(crate::i18n::tr_static("Close")).clicked() {
+                    close = Some(i);
+                    ui.close();
+                }
+            });
+        }
+        if ui.input(|input| input.pointer.any_released()) {
+            self.drag_tab = None;
+        }
+        let new = ui
+            .add(egui::Button::new("+").frame_when_inactive(false).small())
+            .icon_hint(crate::i18n::tr_static("New session"));
+        if new.clicked() {
+            self.new_session(cwd, env, None);
+        }
+        if self.preferences.profiles.len() > 1 {
+            let mut chosen = None;
+            let menu = ui.menu_button("▾", |ui| {
+                for profile in &self.preferences.profiles {
+                    if ui.button(&profile.name).clicked() {
+                        chosen = Some(profile.name.clone());
+                        ui.close();
                     }
-                })
-                .combo_named(crate::i18n::tr_static("Terminal profile"));
-        });
+                }
+            });
+            menu.response
+                .icon_hint(crate::i18n::tr_static("New session with profile"));
+            if let Some(profile) = chosen {
+                self.new_session(cwd, env, Some(profile));
+            }
+        }
         if let Some((from, to)) = reorder {
             if let (Some(from), Some(to)) = (
                 self.tabs.iter().position(|t| t.id == from),
@@ -719,17 +748,179 @@ impl TerminalPanel {
             }
         }
         if let Some((index, vertical)) = split {
-            if let Some(tab) = self.tabs.get(index) {
-                let group = tab.group;
-                let directory = tab.terminal.current_directory();
-                if self.open(&directory, env).is_ok() {
-                    self.tabs[self.active].group = group;
-                    for tab in self.tabs.iter_mut().filter(|t| t.group == group) {
-                        tab.vertical = vertical;
-                    }
+            self.split(index, vertical, env);
+        }
+        if let Some(i) = close {
+            self.close(i);
+        }
+    }
+
+    /// The options menu at the end of the header row: every session action
+    /// and the view toggles. Hosts may add their own items after it.
+    pub fn options_menu(&mut self, ui: &mut egui::Ui, cwd: &Path, env: &[(String, String)]) {
+        let tr = crate::i18n::tr_static;
+        let has_tab = self.active < self.tabs.len();
+        if ui.button(tr("New session")).clicked() {
+            self.new_session(cwd, env, None);
+            ui.close();
+        }
+        ui.menu_button(tr("New session with profile"), |ui| {
+            let mut chosen = None;
+            for profile in &self.preferences.profiles {
+                if ui.button(&profile.name).clicked() {
+                    chosen = Some(profile.name.clone());
+                    ui.close();
+                }
+            }
+            if let Some(profile) = chosen {
+                self.new_session(cwd, env, Some(profile));
+            }
+        });
+        if ui
+            .add_enabled(has_tab, egui::Button::new(tr("Close session")))
+            .clicked()
+        {
+            self.close(self.active);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_tab, egui::Button::new(tr("Split right")))
+            .clicked()
+        {
+            self.split(self.active, false, env);
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_tab, egui::Button::new(tr("Split down")))
+            .clicked()
+        {
+            self.split(self.active, true, env);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::new(tr("Find")).shortcut_text("Ctrl+F"))
+            .clicked()
+        {
+            self.searching = !self.searching;
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                has_tab,
+                egui::Button::new(tr("Clear")).shortcut_text("Ctrl+L"),
+            )
+            .clicked()
+        {
+            self.clear_active();
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_tab, egui::Button::new(tr("Scroll to end")))
+            .clicked()
+        {
+            if let Some(tab) = self.tabs.get(self.active) {
+                tab.terminal.scroll_to_bottom();
+            }
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::selectable(
+                self.detached,
+                tr("Float in a separate window"),
+            ))
+            .clicked()
+        {
+            self.detached = !self.detached;
+            ui.close();
+        }
+        if ui.button(tr("Python Console")).clicked() {
+            self.events.push(TerminalEvent::PythonConsole);
+            ui.close();
+        }
+        ui.menu_button(tr("Profile for new sessions"), |ui| {
+            for profile in &self.preferences.profiles {
+                ui.radio_value(
+                    &mut self.preferences.selected_profile,
+                    profile.name.clone(),
+                    &profile.name,
+                );
+            }
+        });
+        ui.separator();
+        let blocks_available =
+            self.preferences.shell_integration && self.preferences.engine == "new";
+        let note =
+            tr("Needs shell integration and the command blocks engine (Settings, Tools, Terminal)");
+        ui.add_enabled(
+            blocks_available,
+            egui::Checkbox::new(
+                &mut self.preferences.show_command_blocks,
+                tr("Show command blocks"),
+            ),
+        )
+        .on_disabled_hover_text(note);
+        ui.add_enabled(
+            blocks_available,
+            egui::Checkbox::new(
+                &mut self.preferences.show_command_line,
+                tr("Show command line"),
+            ),
+        )
+        .on_disabled_hover_text(note);
+    }
+
+    /// Starts a session with `profile` (None: the profile for new sessions,
+    /// or the host's custom command).
+    fn new_session(&mut self, cwd: &Path, env: &[(String, String)], profile: Option<String>) {
+        let r = match (profile, self.new_tab_command.clone()) {
+            (Some(profile), _) => {
+                let old = std::mem::replace(&mut self.preferences.selected_profile, profile);
+                let r = self.open(cwd, env);
+                self.preferences.selected_profile = old;
+                r
+            }
+            (None, Some((title, prog, args))) => self.open_command(&title, &prog, &args, cwd, env),
+            (None, None) => self.open(cwd, env),
+        };
+        if let Err(e) = r {
+            log::error!("cannot open terminal: {e}");
+        }
+    }
+
+    /// Opens a pane beside (or below) session `index`, in its directory.
+    fn split(&mut self, index: usize, vertical: bool, env: &[(String, String)]) {
+        if let Some(tab) = self.tabs.get(index) {
+            let group = tab.group;
+            let directory = tab.terminal.current_directory();
+            if self.open(&directory, env).is_ok() {
+                self.tabs[self.active].group = group;
+                for tab in self.tabs.iter_mut().filter(|t| t.group == group) {
+                    tab.vertical = vertical;
                 }
             }
         }
+    }
+
+    fn clear_active(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.terminal.clear();
+            tab.selection = None;
+        }
+    }
+
+    /// Everything below the header row: rename and find bars, the optional
+    /// command blocks and command line, and the sessions themselves.
+    pub fn content_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+        cwd: &Path,
+        env: &[(String, String)],
+    ) {
         if let Some((id, name)) = &mut self.rename {
             let mut finish = false;
             ui.horizontal(|ui| {
@@ -744,13 +935,11 @@ impl TerminalPanel {
             if finish {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id) {
                     tab.title = name.clone();
+                    tab.name = name.clone();
                     tab.renamed = true;
                 }
                 self.rename = None;
             }
-        }
-        if let Some(i) = close {
-            self.close(i);
         }
         if self.tabs.is_empty() {
             let r = match self.new_tab_command.clone() {
@@ -778,7 +967,6 @@ impl TerminalPanel {
                 return;
             }
         }
-        ui.separator();
         let idx = self.active.min(self.tabs.len() - 1);
         if self.searching {
             ui.horizontal(|ui| {
@@ -802,7 +990,9 @@ impl TerminalPanel {
                 }
             });
         }
-        if self.preferences.shell_integration && self.preferences.engine == "new" {
+        let blocks_available =
+            self.preferences.shell_integration && self.preferences.engine == "new";
+        if blocks_available && self.preferences.show_command_blocks {
             let metadata = self.tabs[idx].terminal.metadata();
             egui::CollapsingHeader::new("Command blocks")
                 .id_salt(self.tabs[idx].id)
@@ -840,6 +1030,8 @@ impl TerminalPanel {
                             }
                         });
                 });
+        }
+        if blocks_available && self.preferences.show_command_line {
             ui.horizontal(|ui| {
                 let input = ui.text_edit_singleline(&mut self.command);
                 let mut run = ui.button("Run in terminal").clicked()
@@ -974,8 +1166,12 @@ impl TerminalPanel {
         let avail = ui.available_rect_before_wrap();
         let (char_w, row_h) =
             ui.fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono) + 1.0));
-        let cols = ((avail.width() - 8.0) / char_w).floor().max(10.0) as u16;
-        let rows = ((avail.height() - 4.0) / row_h).floor().max(3.0) as u16;
+        let cols = ((avail.width() - 2.0 * SURFACE_PAD_X) / char_w)
+            .floor()
+            .max(10.0) as u16;
+        let rows = ((avail.height() - SURFACE_PAD_TOP - SURFACE_PAD_BOTTOM) / row_h)
+            .floor()
+            .max(3.0) as u16;
         let tab = &mut self.tabs[idx];
         tab.terminal.resize(cols, rows);
         // Register the area under the focus id so egui keeps keyboard focus on it
@@ -993,17 +1189,11 @@ impl TerminalPanel {
         resp.ctx
             .accesskit_node_builder(resp.id, |node| node.set_role(egui::accesskit::Role::Group));
         let painter = ui.painter().with_clip_rect(avail);
-        painter.rect_filled(
-            avail,
-            0.0,
-            if theme.high_contrast {
-                theme.panel_bg
-            } else if theme.dark {
-                Color32::from_rgb(0x1E, 0x1F, 0x22)
-            } else {
-                Color32::from_rgb(0xFF, 0xFF, 0xFF)
-            },
-        );
+        // The surface shares the tool window's background (whatever fills the
+        // panel behind it), so only High Contrast paints its own black.
+        if theme.high_contrast {
+            painter.rect_filled(avail, 0.0, theme.panel_bg);
+        }
         if resp.clicked() || resp.drag_started() || (self.want_focus && idx == self.active) {
             if resp.clicked() || resp.drag_started() {
                 self.active = idx;
@@ -1068,7 +1258,7 @@ impl TerminalPanel {
         } else {
             Color32::from_rgb(0xA6, 0xD2, 0xFF)
         };
-        let origin = Pos2::new(avail.left() + 4.0, avail.top() + 2.0);
+        let origin = Pos2::new(avail.left() + SURFACE_PAD_X, avail.top() + SURFACE_PAD_TOP);
         // Selecting past the top or bottom edge scrolls through the scrollback.
         let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
         let metadata = tab.terminal.metadata();
@@ -1879,6 +2069,150 @@ mod tests {
     }
 }
 
+/// `program args`, quoting arguments with spaces, for the chip tooltip.
+fn command_line(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .map(|part| {
+            if part.contains(char::is_whitespace) {
+                format!("\"{part}\"")
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The program's file stem ("cmd", "pwsh", "bash") as a fallback tab name.
+fn short_name(command: &str) -> String {
+    let program = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+        None => command.split_whitespace().next().unwrap_or_default(),
+    };
+    file_stem(program).unwrap_or_else(|| program.to_string())
+}
+
+/// The file stem of a Windows or Unix path, whatever the host platform.
+fn file_stem(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+/// What a chip shows for a tab named `name`: a path (a shell's window title
+/// kept by an older session) becomes its file stem, and a long name is cut.
+fn chip_label(name: &str) -> String {
+    let name = name.trim();
+    let name = if name.contains(['/', '\\']) {
+        file_stem(name).unwrap_or_else(|| name.to_string())
+    } else {
+        name.to_string()
+    };
+    if name.chars().count() > CHIP_LABEL_CHARS {
+        let cut: String = name.chars().take(CHIP_LABEL_CHARS - 1).collect();
+        format!("{cut}…")
+    } else {
+        name
+    }
+}
+
+/// The two parts of a session chip.
+struct Chip {
+    select: egui::Response,
+    close: egui::Response,
+}
+
+/// A session tab drawn as a rounded, outlined chip with its short name and a
+/// close button. The selected chip takes the theme's active tab fill; the
+/// others are outlined only.
+fn tab_chip(ui: &mut egui::Ui, theme: &UiTheme, tab: &TerminalTab, selected: bool) -> Chip {
+    let label = chip_label(&tab.name);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_color = if selected { theme.text } else { theme.text_dim };
+    let galley = ui.painter().layout_no_wrap(label.clone(), font, text_color);
+    let close_size = 16.0;
+    let (pad_left, gap, pad_right) = (8.0, 2.0, 3.0);
+    let height = (galley.size().y + 8.0).max(22.0);
+    let width = pad_left + galley.size().x + gap + close_size + pad_right;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let id = ui.id().with(("terminal-tab", tab.id));
+    let close_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - pad_right - close_size / 2.0, rect.center().y),
+        Vec2::splat(close_size),
+    );
+    let select = ui.interact(rect, id, Sense::click_and_drag());
+    let close = ui.interact(close_rect, id.with("close"), Sense::click());
+    let tooltip = if tab.title.is_empty() || tab.title == tab.name || tab.title == tab.command {
+        tab.command.clone()
+    } else {
+        format!("{}\n{}", tab.command, tab.title)
+    };
+    let select = select.on_hover_text(tooltip);
+    crate::a11y::tab(&select, &label, selected, false);
+    let close_name = crate::i18n::tr_fmt("Close {name}", &[("name", &label)]);
+    crate::a11y::button(&close, &close_name);
+    let close = close.on_hover_text(close_name);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let radius = 6.0;
+        let hovered = select.hovered() || close.hovered();
+        let fill = if selected {
+            theme.tab_active_bg
+        } else if hovered {
+            theme.tab_hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        let outline = if theme.high_contrast {
+            theme.border
+        } else if selected || hovered {
+            theme.text_disabled
+        } else {
+            theme.tab_active_bg
+        };
+        painter.rect(
+            rect.shrink(0.5),
+            radius,
+            fill,
+            Stroke::new(1.0, outline),
+            egui::StrokeKind::Inside,
+        );
+        if select.has_focus() || close.has_focus() {
+            let focus = if close.has_focus() { close_rect } else { rect };
+            painter.rect_stroke(
+                focus.expand(1.0),
+                radius,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
+        painter.galley(
+            Pos2::new(
+                rect.left() + pad_left,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
+        );
+        if close.hovered() {
+            painter.circle_filled(close_rect.center(), close_size / 2.0 - 1.0, theme.hover_bg);
+        }
+        painter.text(
+            close_rect.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            egui::FontId::proportional(13.0),
+            if close.hovered() {
+                theme.text
+            } else {
+                theme.text_dim
+            },
+        );
+    }
+    Chip { select, close }
+}
+
 fn terminal_completions(command: &str, cwd: &Path) -> Vec<String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
     let split = command
@@ -2233,6 +2567,26 @@ mod workspace_fixtures {
             terminal_link_at("λ click here", 4, &links).unwrap().2,
             "https://example.org/a"
         );
+    }
+    #[test]
+    fn chips_show_short_names_and_tooltips_the_command_line() {
+        assert_eq!(chip_label("Local"), "Local");
+        // A shell's window title kept by an older session shows as its stem.
+        assert_eq!(chip_label(r"C:\WINDOWS\system32\cmd.exe"), "cmd");
+        assert_eq!(chip_label("/usr/bin/bash"), "bash");
+        let long = "a".repeat(40);
+        assert_eq!(chip_label(&long).chars().count(), CHIP_LABEL_CHARS);
+        assert!(chip_label(&long).ends_with('…'));
+        let command = command_line(
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            &["-NoLogo".into(), "two words".into()],
+        );
+        assert_eq!(
+            command,
+            r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo "two words""#
+        );
+        assert_eq!(short_name(&command), "pwsh");
+        assert_eq!(short_name("/bin/zsh -l"), "zsh");
     }
     #[test]
     fn terminal_shortcut_override_is_explicit() {

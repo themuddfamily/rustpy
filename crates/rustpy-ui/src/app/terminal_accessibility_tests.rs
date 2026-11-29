@@ -438,3 +438,142 @@ fn escape_returns_focus_to_editor_when_enabled() {
     assert!(app.terminal_panel.focused);
     assert!(shell_echo(app).contains("^["), "the shell received Escape");
 }
+
+fn node_with<'a>(
+    update: &'a egui::accesskit::TreeUpdate,
+    role: Option<egui::accesskit::Role>,
+    label: &str,
+) -> Option<&'a (egui::accesskit::NodeId, egui::accesskit::Node)> {
+    update.nodes.iter().find(|(_, node)| {
+        node.label() == Some(label) && role.is_none_or(|role| node.role() == role)
+    })
+}
+fn action(target: egui::accesskit::NodeId, action: egui::accesskit::Action) -> Vec<egui::Event> {
+    vec![egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: target,
+            data: None,
+        },
+    )]
+}
+/// Focuses the node labelled `label` and presses Space on it, as a keyboard
+/// user who tabbed to it would.
+fn press(app: &mut IdeApp, ctx: &egui::Context, time: &mut f64, label: &str) {
+    let update = frame(app, ctx, *time, vec![]);
+    let (id, _) = node_with(&update, None, label).unwrap_or_else(|| panic!("{label} shown"));
+    let id = *id;
+    *time += 0.1;
+    frame(app, ctx, *time, action(id, egui::accesskit::Action::Focus));
+    *time += 0.1;
+    frame(
+        app,
+        ctx,
+        *time,
+        menu_key(egui::Key::Space, egui::Modifiers::NONE),
+    );
+    *time += 0.1;
+}
+/// The header row holds the session chip (a selected tab named after the
+/// session, with a close button) and one options menu; the former toolbar
+/// actions are items of that menu, operable from the keyboard, and the two
+/// optional rows stay hidden until switched on there.
+#[test]
+fn header_chips_and_options_menu_replace_the_toolbar() {
+    let Some(mut fixture) = focused_terminal("header_chips_and_options_menu_replace_the_toolbar")
+    else {
+        return;
+    };
+    let ctx = fixture.ctx.clone();
+    let app = &mut fixture.app;
+    app.settings.terminal.preferences.shell_integration = true;
+    app.settings.terminal.preferences.engine = "new".into();
+    let mut time = 0.2;
+    let update = frame(app, &ctx, time, vec![]);
+    let (_, chip) = node_with(&update, Some(egui::accesskit::Role::Tab), "Unicode PTY")
+        .expect("the session is a tab chip");
+    assert_eq!(chip.is_selected(), Some(true));
+    assert!(node_with(&update, None, "Close Unicode PTY").is_some());
+    assert!(node_with(&update, None, "New session").is_some());
+    assert!(node_with(&update, None, "Terminal options").is_some());
+    for gone in ["Command blocks", "Run in terminal", "History", "Complete"] {
+        assert!(
+            node_with(&update, None, gone).is_none(),
+            "{gone} hidden by default"
+        );
+    }
+    press(app, &ctx, &mut time, "Terminal options");
+    let menu = frame(app, &ctx, time, vec![]);
+    assert!(
+        egui::Popup::is_any_open(&ctx),
+        "Space opens the options menu"
+    );
+    for item in [
+        "New session",
+        "New session with profile",
+        "Close session",
+        "Split right",
+        "Split down",
+        "Find Ctrl+F",
+        "Clear Ctrl+L",
+        "Scroll to end",
+        "Float in a separate window",
+        "Python Console",
+        "Profile for new sessions",
+        "Show command blocks",
+        "Show command line",
+        "Tool Window",
+    ] {
+        assert!(node_with(&menu, None, item).is_some(), "menu item {item}");
+    }
+    time += 0.1;
+    press(app, &ctx, &mut time, "Show command line");
+    assert!(app.settings.terminal.preferences.show_command_line);
+    assert!(!app.settings.terminal.preferences.show_command_blocks);
+    frame(
+        app,
+        &ctx,
+        time,
+        menu_key(egui::Key::Escape, egui::Modifiers::NONE),
+    );
+    time += 0.1;
+    let update = frame(app, &ctx, time, vec![]);
+    assert!(
+        node_with(&update, None, "Run in terminal").is_some(),
+        "the command line shows once switched on"
+    );
+    assert!(node_with(&update, None, "Command blocks").is_none());
+    // Find from the menu opens the find bar.
+    time += 0.1;
+    press(app, &ctx, &mut time, "Terminal options");
+    press(app, &ctx, &mut time, "Find Ctrl+F");
+    let update = frame(app, &ctx, time, vec![]);
+    assert!(
+        node_with(&update, None, "Previous").is_some(),
+        "find bar shown"
+    );
+    // Delete on a focused chip closes its session.
+    app.terminal_panel.set_auto_shell(false);
+    let (chip, _) = *node_with(&update, Some(egui::accesskit::Role::Tab), "Unicode PTY").unwrap();
+    time += 0.1;
+    frame(
+        app,
+        &ctx,
+        time,
+        action(chip, egui::accesskit::Action::Focus),
+    );
+    time += 0.1;
+    frame(
+        app,
+        &ctx,
+        time,
+        menu_key(egui::Key::Delete, egui::Modifiers::NONE),
+    );
+    assert_eq!(
+        app.terminal_panel.tab_count(),
+        0,
+        "Delete closes the session"
+    );
+    assert_eq!(app.tabs[0].state.doc.text(), "π = 1\n");
+}

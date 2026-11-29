@@ -1908,5 +1908,19 @@
   "Inherit style": "スタイルを継承",
   "Run configuration": "実行構成",
   "Plugin version": "プラグインのバージョン",
-  "Destination": "移動先"
+  "Destination": "移動先",
+  "Split right": "右に分割",
+  "Split down": "下に分割",
+  "Scroll to end": "末尾までスクロール",
+  "Float in a separate window": "別ウィンドウにフロート",
+  "New session": "新しいセッション",
+  "New session with profile": "プロファイルを指定して新しいセッション",
+  "Close session": "セッションを閉じる",
+  "Profile for new sessions": "新しいセッションのプロファイル",
+  "Show command blocks": "コマンドブロックを表示",
+  "Show command line": "コマンドラインを表示",
+  "Needs shell integration and the command blocks engine (Settings, Tools, Terminal)": "シェル統合とコマンドブロックエンジンが必要です（設定、ツール、ターミナル）",
+  "Terminal options": "ターミナルのオプション",
+  "Close {name}": "{name} を閉じる",
+  "Tool Window": "ツールウィンドウ"
 }
