@@ -29,6 +29,10 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 - **Windows:** `rustpy.exe` now displays the RustPy icon in File Explorer, including in the
   portable ZIP.
+- **Debugger:** starting several debug sessions at once (a compound run configuration, or
+  restarting more than one) could fail one of them with "Debug adapter port N is already owned
+  by a session". Sessions now register only the port their debugger is really listening on.
+  Two remote debug servers on the same port of different hosts can also be attached together.
 
 - **Accessibility:** the keyboard focus outline of a scrolled editor no longer draws bright
   lines across the menu, toolbar, navigation bar and status bar; it outlines the visible part.

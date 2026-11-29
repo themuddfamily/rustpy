@@ -311,7 +311,7 @@ impl DebugSession {
         );
         let lease = match shared_lease {
             Some(lease) => lease,
-            None => DebugPortLease::claim(port)?,
+            None => DebugPortLease::claim(host, port)?,
         };
         let address = if host.contains(':') {
             format!("[{host}]:{port}")
@@ -391,30 +391,14 @@ impl DebugSession {
     }
 
     /// Launches `cfg` under `python -m debugpy --listen` and connects.
+    /// debugpy listens on a port the operating system chooses; the session
+    /// registers it once debugpy has published it.
     pub fn launch(
         id: u64,
         cfg: &RunConfig,
         interpreter: Option<&Interpreter>,
         project_root: &Path,
         setup: LaunchSetup,
-    ) -> anyhow::Result<DebugSession> {
-        Self::launch_on_port(
-            id,
-            cfg,
-            interpreter,
-            project_root,
-            setup,
-            DebugPortLease::acquire()?,
-        )
-    }
-
-    fn launch_on_port(
-        id: u64,
-        cfg: &RunConfig,
-        interpreter: Option<&Interpreter>,
-        project_root: &Path,
-        setup: LaunchSetup,
-        mut port_lease: DebugPortLease,
     ) -> anyhow::Result<DebugSession> {
         let (program, debug_args, cwd, env) =
             debug_command(cfg, interpreter, project_root, 0, &setup.options)?;
@@ -479,7 +463,6 @@ impl DebugSession {
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        port_lease.hand_off();
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", program.display()))?;
@@ -546,7 +529,7 @@ impl DebugSession {
             completion_seq: 0,
             exit_reported: false,
             endpoint: None,
-            _port_lease: port_lease,
+            _port_lease: DebugPortLease::unregistered(),
         };
         // Build the session before starting the receiver so a worker spawn
         // failure still uses session Drop to kill and reap the owned child.
@@ -666,8 +649,10 @@ impl DebugSession {
                     }
                 };
                 let client = result.map_err(anyhow::Error::msg).and_then(|address| {
-                    let endpoint_port=address.rsplit_once(':').and_then(|(_,port)|port.parse::<u16>().ok()).ok_or_else(||anyhow::anyhow!("Invalid owned debugger endpoint"))?;
-                    self._port_lease=DebugPortLease::claim(endpoint_port)?;
+                    let endpoint: std::net::SocketAddr = address.parse().map_err(|_| anyhow::anyhow!("Invalid owned debugger endpoint"))?;
+                    // The operating system bound this port for our live debugger:
+                    // it takes over any stale registration of the same number.
+                    self._port_lease = DebugPortLease::published(&endpoint.ip().to_string(), endpoint.port());
                     let remaining = Duration::from_secs(20).saturating_sub(self.started.elapsed());
                     let mut client = DapClient::connect(&address, remaining)?;
                     let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": true, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
@@ -2638,26 +2623,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_spawn_releases_its_port_lease() {
-        let dir = tempfile::tempdir().unwrap();
-        let lease = DebugPortLease::acquire().unwrap();
-        let port = lease.port();
-        let mut cfg = RunConfig::for_script(&dir.path().join("main.py"));
-        cfg.interpreter = Some(dir.path().join("missing-interpreter"));
-        assert!(DebugSession::launch_on_port(
-            9000,
-            &cfg,
-            None,
-            dir.path(),
-            LaunchSetup::default(),
-            lease
-        )
-        .is_err());
-        assert!(!crate::port::is_leased(port));
-    }
-
-    #[test]
-    fn failed_child_keeps_lease_until_session_teardown() {
+    fn failed_child_never_registers_a_port() {
         let Some(py) = python_with_debugpy() else {
             return;
         };
@@ -2671,15 +2637,13 @@ mod tests {
             "--invalid-rustpy-fixture-option",
             |_| LaunchSetup::default(),
         );
-        let port = session._port_lease.port();
         assert!(wait_until(
             &mut session,
             |s| matches!(s.state, DebugState::Failed(_)),
             10
         ));
-        assert!(crate::port::is_leased(port));
-        drop(session);
-        assert!(!crate::port::is_leased(port));
+        // It failed before publishing a port, so it holds none.
+        assert_eq!(session._port_lease.port(), None);
     }
 
     #[test]
@@ -2716,8 +2680,6 @@ mod tests {
         }
         // All sessions coexist before any can stop or release its port.
         let mut sessions: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
-        let ports: HashSet<_> = sessions.iter().map(|s| s.0._port_lease.port()).collect();
-        assert_eq!(ports.len(), 4);
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(30) {
             for (session, _, _, _) in &mut sessions {
@@ -2731,9 +2693,14 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        let ports: HashSet<_> = sessions
+            .iter()
+            .filter_map(|s| s.0._port_lease.port())
+            .collect();
+        assert_eq!(ports.len(), 4);
         let mut traces = Vec::new();
         for (mut session, path, marker, n) in sessions {
-            let port = session._port_lease.port();
+            let port = session._port_lease.port().unwrap();
             let pid = session.child.as_ref().unwrap().id();
             assert!(
                 session.is_stopped() && !session.frames.is_empty(),
@@ -3907,7 +3874,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod port_handoff_tests;
+mod lease_race_tests;
 
 #[cfg(test)]
 mod bootstrap_tests;
