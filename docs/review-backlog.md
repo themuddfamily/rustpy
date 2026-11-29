@@ -7,8 +7,9 @@ the [issue tracker](https://github.com/themuddfamily/rustpy/issues).
 
 ## Open
 
-No open issues are known at present. New ones are listed here as a table of area, symptom
-and state.
+| Area | Symptom | State |
+|---|---|---|
+| Debugger port leases | When several debug sessions start at once, a session can fail with "Debug adapter port N is already owned by a session": a launching session keeps a logical lease on a port that is closed until its debugger publishes the real one, and another session's debugger can be handed that number meanwhile. Seen in 13 of 492 runs of the `rustpy-debug` tests at 16 threads on a loaded machine. | Open. |
 
 ## Recently fixed
 
