@@ -953,11 +953,21 @@ mod reverse_listener_ownership_tests {
         // process. Assert closure of OUR kernel socket, not continued vacancy.
         // Other platforms retain the shared-slot/RAII ownership assertion above;
         // this Linux kernel oracle does not claim native Windows acceptance.
+        // The descriptor is closed synchronously, but the kernel can list the
+        // socket a moment longer while parallel tests spawn processes (a child
+        // holds a copy of every descriptor until it executes its program). A
+        // leaked socket would still listen after the deadline.
         #[cfg(target_os = "linux")]
-        assert!(
-            !kernel_listens(inode),
-            "cancelled reverse debugger socket must no longer listen"
-        );
+        {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while kernel_listens(inode) {
+                assert!(
+                    Instant::now() < deadline,
+                    "cancelled reverse debugger socket must no longer listen"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 }
 
