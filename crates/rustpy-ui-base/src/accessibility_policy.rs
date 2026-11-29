@@ -59,7 +59,12 @@ pub fn focus_indicator(ctx: &egui::Context) {
     let Some(response) = ctx.read_response(id) else {
         return;
     };
-    if !response.rect.is_finite() || !response.rect.is_positive() {
+    // Outline only the part of the widget that is on screen. A scrolled widget
+    // (an editor, a long list) is much larger than its viewport, and the ring is
+    // painted above every panel, so outlining the whole widget drew its edges
+    // across the menu, toolbar, navigation bar and status bar.
+    let rect = response.interact_rect;
+    if !rect.is_finite() || !rect.is_positive() {
         return;
     }
     let painter = ctx.layer_painter(egui::LayerId::new(
@@ -67,7 +72,7 @@ pub fn focus_indicator(ctx: &egui::Context) {
         id.with("accessible-focus-ring"),
     ));
     painter.rect_stroke(
-        response.rect.expand(2.0),
+        rect.expand(2.0),
         3.0,
         Stroke::new(
             settings.ring_width(),

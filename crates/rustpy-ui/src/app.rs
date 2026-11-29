@@ -47,6 +47,8 @@ mod bottom_dock;
 mod branch_workspace;
 mod breadcrumbs_ui;
 mod choice_popup;
+#[cfg(test)]
+mod chrome_overdraw_tests;
 mod chrome_ui;
 mod cli_requests;
 mod clipboard_shortcuts;
