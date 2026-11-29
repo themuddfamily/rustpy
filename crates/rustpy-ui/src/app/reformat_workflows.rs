@@ -704,7 +704,7 @@ impl IdeApp {
             });
             if let Some(error)=&state.error{ui.colored_label(self.theme.error,error);}
             ui.label("Changes are prepared in the background and shown in the common checked preview. Cancel in Background Tasks; no file is rewritten by a formatter process.");
-            ui.horizontal(|ui|{go=ui.button("Preview Changes").clicked();cancel=ui.button("Cancel").clicked()||ui.input(|i|i.key_pressed(egui::Key::Escape));});
+            crate::theme::spacing::dialog_buttons(ui, |ui|{go=ui.button("Preview Changes").clicked();cancel=ui.button("Cancel").clicked()||ui.input(|i|i.key_pressed(egui::Key::Escape));});
         });
         if go {
             if state.choices.scope != Scope::Directory

@@ -459,7 +459,7 @@ impl IdeApp {
                     &completion_names,
                 );
                 ui.separator();
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("Remove").clicked() {
                         remove = true;
                     }

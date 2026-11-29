@@ -138,7 +138,7 @@ impl IdeApp {
                         });
                 });
                 ui.separator();
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui
                         .add_enabled(preview.added_count() > 0, egui::Button::new("Generate"))
                         .clicked()

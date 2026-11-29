@@ -1084,7 +1084,7 @@ impl DeployUi {
             }
             ui.label("Project excluded paths / names (one glob per line)");let mut excluded=st.config.excluded.join("\n");if ui.text_edit_multiline(&mut excluded).changed(){st.config.excluded=excluded.lines().map(str::trim).filter(|line|!line.is_empty()).map(str::to_string).collect();}
 if ui.button("File Transfer console").clicked(){self.console_open=true;}
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 if ui.button("Save").clicked() {
                     save = true;
                 }

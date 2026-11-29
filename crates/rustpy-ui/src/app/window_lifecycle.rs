@@ -648,10 +648,13 @@ impl IdeApp {
                     || self.native_skeletons_pending()
                     || self.run_workflows_pending())
             {
-                egui::Modal::new(egui::Id::new("coordinated-quit-retiring")).show(ctx, |ui| {
-                    ui.heading("Closing RustPy…");
-                    ui.label("Waiting for owned processes and background requests to finish");
-                });
+                crate::theme::spacing::modal(ctx, egui::Id::new("coordinated-quit-retiring")).show(
+                    ctx,
+                    |ui| {
+                        crate::theme::spacing::dialog_title(ui, "Closing RustPy…");
+                        ui.label("Waiting for owned processes and background requests to finish");
+                    },
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(25));
             } else {
@@ -677,8 +680,8 @@ impl IdeApp {
         let progress = self.poll_coordinated_quit(&transaction);
         let cancellation_enabled = !self.coordinated_quit_published(&transaction);
         let mut answer = None;
-        egui::Modal::new(egui::Id::new("coordinated_quit")).show(ctx, |ui| {
-            ui.heading("Quit all RustPy windows");
+        crate::theme::spacing::modal(ctx, egui::Id::new("coordinated_quit")).show(ctx, |ui| {
+            crate::theme::spacing::dialog_title(ui, "Quit all RustPy windows");
             match &progress {
                 QuitProgress::PendingPersistence { message } => {
                     ui.label(message);
@@ -691,23 +694,15 @@ impl IdeApp {
                         format!("{} processes are still running:", processes.len())
                     });
                     for process in processes {
-                        ui.label(format!("  • {process}"));
+                        crate::theme::spacing::bullet(ui, process.as_str());
                     }
+                    crate::theme::spacing::paragraph_gap(ui);
                     ui.label("Terminate them and exit?");
-                    if ui.button("Terminate").clicked() {
-                        answer = Some(QuitAnswer::Continue);
-                    }
                 }
                 QuitProgress::PendingDocument { title, error, .. } => {
                     ui.label(format!("Save changes to {title}?"));
                     if let Some(error) = error {
                         ui.colored_label(egui::Color32::RED, error);
-                    }
-                    if ui.button("Save").clicked() {
-                        answer = Some(QuitAnswer::Save);
-                    }
-                    if ui.button("Don't Save").clicked() {
-                        answer = Some(QuitAnswer::Discard);
                     }
                 }
                 QuitProgress::Prepared { .. } => {
@@ -718,12 +713,30 @@ impl IdeApp {
                 }
                 _ => {}
             }
-            if ui
-                .add_enabled(cancellation_enabled, egui::Button::new("Cancel"))
-                .clicked()
-            {
-                answer = Some(QuitAnswer::Cancel);
-            }
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
+                match &progress {
+                    QuitProgress::PendingProcesses { .. } => {
+                        if ui.button("Terminate").clicked() {
+                            answer = Some(QuitAnswer::Continue);
+                        }
+                    }
+                    QuitProgress::PendingDocument { .. } => {
+                        if ui.button("Save").clicked() {
+                            answer = Some(QuitAnswer::Save);
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            answer = Some(QuitAnswer::Discard);
+                        }
+                    }
+                    _ => {}
+                }
+                if ui
+                    .add_enabled(cancellation_enabled, egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    answer = Some(QuitAnswer::Cancel);
+                }
+            });
         });
         if cancellation_enabled && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             answer = Some(QuitAnswer::Cancel);

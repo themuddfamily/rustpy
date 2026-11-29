@@ -664,8 +664,7 @@ impl IdeApp {
                     crate::a11y::spinner(ui);
                     ui.label("Checking for updates…");
                 });
-                ui.add_space(6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::theme::spacing::dialog_buttons_right(ui, |ui| {
                     if ui.button("Cancel").clicked() {
                         action = Some(UpdateAction::Close);
                     }
@@ -678,8 +677,7 @@ impl IdeApp {
                     _ => format!("RustPy {current} · {} channel", channel.label()),
                 };
                 ui.label(egui::RichText::new(detail).color(theme.text_dim));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("Configure Automatic Updates…").clicked() {
                         action = Some(UpdateAction::Configure);
                     }
@@ -703,8 +701,7 @@ impl IdeApp {
             UpdateWindow::Unavailable(message) => {
                 ui.label("RustPy could not check for updates right now.");
                 ui.label(egui::RichText::new(message).color(theme.text_dim));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("Configure…").clicked() {
                         action = Some(UpdateAction::Configure);
                     }

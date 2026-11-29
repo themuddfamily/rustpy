@@ -555,7 +555,7 @@ impl IdeApp {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     apply = ui.button("Generate").clicked();
                     cancel = ui.button("Cancel").clicked();
                 });

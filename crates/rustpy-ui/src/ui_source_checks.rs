@@ -278,6 +278,83 @@ fn every_window_declares_its_modality() {
     );
 }
 
+/// Places in `src` (line numbers) that would bypass the dialog spacing of
+/// `theme::spacing`: a `Window::new` chain that replaces the window or title
+/// frame (and with it the dialog margin), or a modal built with
+/// `Modal::new` (whose default popup frame has the tight menu margin)
+/// instead of `spacing::modal`.
+fn unspaced_dialog_lines(src: &str) -> Vec<usize> {
+    let window = concat!("Window::", "new(");
+    let modal = concat!("Modal::", "new(");
+    let line = |at: usize| src[..at].matches('\n').count() + 1;
+    let commented = |at: usize| {
+        let line_start = src[..at].rfind('\n').map_or(0, |n| n + 1);
+        src[line_start..at].trim_start().starts_with("//")
+    };
+    let mut lines: Vec<usize> = src
+        .match_indices(window)
+        .map(|(at, _)| at)
+        .filter(|&at| !commented(at))
+        .filter(|&at| {
+            let chain = top_level(src, at, statement_end(src, at));
+            chain.contains(".frame(") || chain.contains(".title_frame(")
+        })
+        .map(line)
+        .collect();
+    lines.extend(
+        src.match_indices(modal)
+            .map(|(at, _)| at)
+            .filter(|&at| !commented(at))
+            .map(line),
+    );
+    lines.sort_unstable();
+    lines
+}
+
+#[test]
+fn dialog_spacing_lint_finds_custom_frames_and_plain_modals() {
+    let w = concat!("egui::Window::", "new");
+    let m = concat!("egui::Modal::", "new");
+    let src = format!(
+        "fn f(ctx: &Context) {{\n    {w}(\"a\").frame(egui::Frame::NONE).show_modal(ctx, |ui| {{}});\n    \
+         {w}(\"b\").show_modal(ctx, |ui| {{ egui::Frame::NONE.show(ui, |ui| {{}}); }});\n    \
+         {m}(id).show(ctx, |ui| {{}});\n    \
+         // {m}(id)\n    \
+         spacing::modal(ctx, id).show(ctx, |ui| {{}});\n}}\n"
+    );
+    assert_eq!(unspaced_dialog_lines(&src), vec![2, 4]);
+}
+
+/// Every dialog keeps the standard margins: windows use the frame the theme
+/// installs (`theme::spacing`, applied by `DialogWindow`), and modal
+/// questions are built with `spacing::modal`. A dialog that needs another
+/// frame is added to the allow-list with the reason.
+#[test]
+fn every_dialog_keeps_the_standard_spacing() {
+    // (file, reason)
+    const ALLOWED: &[(&str, &str)] = &[(
+        "rustpy-ui-base/src/theme/spacing.rs",
+        "builds the standard modal",
+    )];
+    let mut problems = Vec::new();
+    for (file, shown) in ui_sources() {
+        let shown = shown.replace('\\', "/");
+        if ALLOWED.iter().any(|(path, _)| *path == shown) {
+            continue;
+        }
+        let src = std::fs::read_to_string(&file).unwrap();
+        for line in unspaced_dialog_lines(&src) {
+            problems.push(format!("{shown}:{line}"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "dialogs that bypass the standard spacing (show windows with their default frame \
+         and build modal questions with crate::theme::spacing::modal):\n{}",
+        problems.join("\n")
+    );
+}
+
 /// Every combo box built from an id salt in the UI sources has an
 /// accessible name: Orca read the unnamed ones as just "combo box".
 #[test]

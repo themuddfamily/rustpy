@@ -228,7 +228,7 @@ impl IdeApp {
                 ui.small("Use text: for literal Unicode/newlines and action: for an IDE action ID. Move, add or remove entries in this list.");
                 ui.add(egui::TextEdit::multiline(&mut draft.steps).code_editor().desired_rows(12).desired_width(f32::INFINITY));
                 if let Some(error) = &draft.error { ui.colored_label(self.theme.warning, error); }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     save = ui.button("Save Macro").clicked();
                     play = ui.button("Play Saved").clicked();
                     delete = ui.button("Delete").clicked();

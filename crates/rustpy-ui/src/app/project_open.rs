@@ -297,7 +297,7 @@ impl IdeApp {
                 ui.label(egui::RichText::new(st.root.display().to_string()).color(theme.text_dim).small());
                 ui.add_space(4.0);
                 ui.checkbox(&mut st.remember, "Remember my decision (Settings › Appearance & Behavior › Appearance)");
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("This Window").clicked() {
                         choice = Some(Choice::ThisWindow);
                     }
@@ -313,7 +313,7 @@ impl IdeApp {
                 for f in &st.unsaved {
                     ui.label(egui::RichText::new(format!("• {f}")).color(theme.warning));
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("Discard Changes and Open").clicked() {
                         choice = Some(Choice::Discard);
                     }

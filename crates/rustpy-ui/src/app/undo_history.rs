@@ -71,7 +71,7 @@ impl IdeApp {
                         }
                     });
                 ui.separator();
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     restore = ui
                         .add_enabled(allowed, egui::Button::new("Restore"))
                         .clicked();

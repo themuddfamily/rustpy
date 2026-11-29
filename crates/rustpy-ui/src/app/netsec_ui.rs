@@ -668,9 +668,9 @@ impl IdeApp {
         };
         let theme = self.theme.clone();
         let mut answer: Option<rustpy_net::TrustDecision> = None;
-        let modal = egui::Modal::new(egui::Id::new("untrusted_server_certificate")).show(ctx, |ui| {
+        let modal = crate::theme::spacing::modal(ctx, egui::Id::new("untrusted_server_certificate")).show(ctx, |ui| {
             ui.set_width(620.0);
-            ui.heading("Untrusted Server's Certificate");
+            crate::theme::spacing::dialog_title(ui, "Untrusted Server's Certificate");
             ui.label(RichText::new(format!("The server's certificate is not trusted: {}", prompt.host)).strong());
             ui.label(&prompt.problem);
             ui.add_space(4.0);
@@ -688,7 +688,7 @@ impl IdeApp {
             if prompts.len() > 1 {
                 ui.label(RichText::new(format!("{} more certificate(s) are waiting.", prompts.len() - 1)).color(theme.text_dim).small());
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 if ui.button("Accept for this session").clicked() { answer=Some(rustpy_net::TrustDecision::Session); }
                 if ui.button("Accept and save").clicked() { answer=Some(rustpy_net::TrustDecision::Permanent); }
                 if ui.button("Reject").clicked() { answer=Some(rustpy_net::TrustDecision::Reject); }
@@ -739,9 +739,9 @@ impl IdeApp {
             return false;
         };
         let (mut submit, mut dismiss) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("password_safe_unlock")).show(ctx, |ui| {
+        let modal = crate::theme::spacing::modal(ctx, egui::Id::new("password_safe_unlock")).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.heading("Master Password");
+            crate::theme::spacing::dialog_title(ui, "Master Password");
             ui.label("The password database is protected by a master password. Enter it to use the saved passwords (AI Assistant key, proxy and deployment passwords).");
             if netsec::unlock_wanted() {
                 ui.label(RichText::new("A deployment task is waiting for a saved password.").color(theme.text_dim));
@@ -755,7 +755,7 @@ impl IdeApp {
             if let Some(e) = &st.error {
                 ui.colored_label(theme.error, e);
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 if ui.add_enabled(!st.busy && !st.password.is_empty(), egui::Button::new("Unlock")).clicked() {
                     submit = true;
                 }

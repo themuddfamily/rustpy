@@ -257,7 +257,7 @@ impl IdeApp {
                 save_template = ui.add_enabled(library_ok, egui::Button::new("Save template")).clicked();
                 delete_template = ui.add_enabled(library.iter().any(|t| t.name == st.library_name), egui::Button::new("Delete template")).clicked();
             });
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 if ui.button("Find").clicked() {
                     do_search = true;
                 }

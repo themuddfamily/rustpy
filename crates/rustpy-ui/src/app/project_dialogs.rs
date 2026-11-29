@@ -570,7 +570,7 @@ impl IdeApp {
                 chosen = Some(p);
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 let sel = browser.selected.clone();
                 let sel_text = sel.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| browser.dir.display().to_string());
                 ui.label(egui::RichText::new(sel_text).color(theme.text_dim).small());
@@ -873,7 +873,7 @@ impl IdeApp {
                     ui.colored_label(theme.error, e);
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Cancel").clicked() {
                             cancel = true;
@@ -1298,7 +1298,7 @@ impl IdeApp {
             } else if !st.log.is_empty() {
                 ui.label(egui::RichText::new(&st.log).color(theme.error).small());
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Cancel").clicked() {
                         cancel = true;

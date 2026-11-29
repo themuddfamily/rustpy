@@ -51,7 +51,7 @@ impl IdeApp {
             if state.model.supports_this {ui.radio_value(&mut state.options.this_only,false,"All usages / invocations");ui.radio_value(&mut state.options.this_only,true,"This usage / invocation only");ui.checkbox(&mut state.options.keep_declaration,"Keep declaration");}
             else{ui.label("Inline the common immutable argument/default value and remove this parameter from its declaration and calls.");}
             if let Some(error)=&state.error{ui.colored_label(self.theme.error,error);}
-            ui.horizontal(|ui|{apply=ui.button("Do Refactor").clicked();preview=ui.button("Preview").clicked();cancel=ui.button("Cancel").clicked();});
+            crate::theme::spacing::dialog_buttons(ui, |ui|{apply=ui.button("Do Refactor").clicked();preview=ui.button("Preview").clicked();cancel=ui.button("Cancel").clicked();});
         });
         if apply || preview {
             let Some(i) = self.tabs.iter().position(|tab| {

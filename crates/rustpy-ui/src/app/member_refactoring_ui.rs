@@ -124,7 +124,7 @@ impl IdeApp {
             ui.label(if pull{"Abstract conversion keeps the concrete implementation in the source class. Concrete selection moves the complete declaration."}else{"Abstract conversion keeps a signature contract in the source class; selected subclasses receive the implementations. Unselected inheritance and base-receiver uses are checked."});
             ui.small("Instance fields move with their declaring __init__; shared/destructuring assignments, private-mangling and owner-dependent super() require explicit source cleanup first.");
             if let Some(error)=&state.error{ui.colored_label(self.theme.error,error);}
-            ui.horizontal(|ui|{
+            crate::theme::spacing::dialog_buttons(ui, |ui|{
                 go=ui.add_enabled(state.selections.iter().any(|(on,_)|*on)&&state.destinations.iter().any(|on|*on),egui::Button::new("Preview Changes")).clicked();
                 cancel=ui.button("Cancel").clicked()||ui.input(|i|i.key_pressed(egui::Key::Escape));
             });

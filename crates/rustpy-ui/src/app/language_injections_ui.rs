@@ -381,7 +381,7 @@ impl IdeApp {
                         egui::CollapsingHeader::new("Database schema completion / inspections").show(ui,|ui|{ui.horizontal_wrapped(|ui|{for word in words.into_iter().take(30){if ui.small_button(&word).clicked(){editor.insert_text(word.strip_prefix(prefix).unwrap_or(&word),&crate::editor::EditOptions::default());}}});for issue in issues{ui.label(issue);}if ui.button("Run SQL in scoped database console").clicked(){if self.safe_mode{self.notify_safe_mode("Database execution");}else{match self.db_panel.open_scoped_sql(owner.path.as_deref(),text.clone()){Ok(())=>self.bottom=Some(BottomTool::Database),Err(e)=>self.set_status(e)}}}});
                     }
 
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui.add_enabled(!editor.doc.is_read_only(), egui::Button::new("Reformat Fragment")).clicked() {
                             match super::reformat_workflows::format_fragment_editor(&mut editor) {
                                 Ok(lines) => self.set_status(format!("{lines} lines reformatted; Apply to update the host")),

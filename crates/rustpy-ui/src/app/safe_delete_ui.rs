@@ -164,7 +164,7 @@ impl IdeApp {
             });
             if plan.needs_force() { ui.label("Delete Anyway can leave unresolved references or remove argument side effects. Review every usage and warning above."); }
             ui.label("Applied as one refactoring, including filesystem Undo.");
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 accept = ui.button(if plan.needs_force() { "Delete Anyway" } else { "Delete" }).clicked();
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });

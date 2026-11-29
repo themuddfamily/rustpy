@@ -321,7 +321,7 @@ impl IdeApp {
                             });
                     });
                 let file = st.selected_file.and_then(|i| st.files.get(i));
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     let label = if file.is_some_and(|f| !f.exists) {
                         "Restore deleted file"
                     } else {

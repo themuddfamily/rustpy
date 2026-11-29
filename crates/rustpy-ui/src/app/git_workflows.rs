@@ -611,8 +611,7 @@ impl IdeApp {
             ui.checkbox(&mut st.submodules,"Initialize and update submodules");
             ui.add_enabled_ui(st.autostash,|ui|{ui.radio_value(&mut st.cleanup,0,"Stash tracked changes automatically");ui.radio_value(&mut st.cleanup,1,"Shelve index/worktree/untracked changes with recovery reference");});
             ui.checkbox(&mut st.dont_ask, "Don't show again (Settings › Version Control › Git)");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 go = ui.add_enabled(upstream.is_some(), egui::Button::new("Update")).clicked() || (upstream.is_some() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });

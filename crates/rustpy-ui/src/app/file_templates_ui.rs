@@ -749,7 +749,7 @@ impl IdeApp {
                 if let Some(e) = &st.error {
                     ui.colored_label(theme.error, e);
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button("OK").clicked() {
                         create = true;
                     }

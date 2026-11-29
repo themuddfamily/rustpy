@@ -163,7 +163,7 @@ impl IdeApp {
             if let Some(e) = st.error.as_ref().or(check.as_ref().err()) {
                 ui.colored_label(theme.error, e);
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 if ui.add_enabled(check.is_ok() && st.model.is_changed(),egui::Button::new("Preview")).clicked() {preview=true;}
                 if ui.add_enabled(check.is_ok() && st.model.is_changed(), egui::Button::new("Refactor")).clicked() {
                     refactor = true;

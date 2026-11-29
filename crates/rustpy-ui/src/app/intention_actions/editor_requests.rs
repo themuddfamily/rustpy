@@ -197,7 +197,7 @@ impl IdeApp {
                     .show_modal(ctx, |ui| {
                         ui.color_edit_button_srgb(rgb);
                         ui.monospace(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             apply = ui.button("Apply").clicked();
                             cancel = ui.button("Cancel").clicked();
                         });

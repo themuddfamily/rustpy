@@ -53,7 +53,7 @@ impl IdeApp {
             }
             ui.label("Preview includes affected usages. Unsafe binding or evaluation changes are reported as conflicts.");
             if let Some(error)=&state.error{ui.colored_label(self.theme.error,error);}
-            ui.horizontal(|ui|{preview=ui.button("Preview").clicked();apply=ui.button("Do Refactor").clicked();cancel=ui.button("Cancel").clicked();});
+            crate::theme::spacing::dialog_buttons(ui, |ui|{preview=ui.button("Preview").clicked();apply=ui.button("Do Refactor").clicked();cancel=ui.button("Cancel").clicked();});
         });
         if preview || apply {
             let Some(i) = self.tabs.iter().position(|tab| {

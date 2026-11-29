@@ -309,6 +309,8 @@ mod zen_mode;
 mod ai_inline;
 mod collaboration_ui;
 mod detached_tab_drag;
+#[cfg(test)]
+mod dialog_spacing_tests;
 mod editor_settings_workspace;
 mod external_tool_sessions;
 mod file_watchers;
@@ -10590,7 +10592,7 @@ impl IdeApp {
                         {
                             go = true;
                         }
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("OK")).clicked() {
                                 go = true;
                             }
@@ -10883,7 +10885,7 @@ impl IdeApp {
                         ui.label(crate::i18n::tr_static("Change the file's disk attribute and allow editing?"));
                         ui.label(request.path().display().to_string());
                         ui.label(crate::i18n::tr_static("Other permissions are preserved. Library reader protection is released only for this file."));
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             let make = ui.button(crate::i18n::tr_static("Make Writable"));
                             if request.take_initial_focus() { make.request_focus(); }
                             if make.clicked() { answer = Some(true); }
@@ -10919,7 +10921,7 @@ impl IdeApp {
                             "Save changes to {title}?",
                             &[("title", &title)],
                         ));
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("Save")).clicked() {
                                 decision = Some(layout::CloseAnswer::Save);
                             }
@@ -10992,7 +10994,7 @@ impl IdeApp {
                         {
                             create = true;
                         }
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("OK")).clicked() {
                                 create = true;
                             }
@@ -11087,7 +11089,7 @@ impl IdeApp {
                         {
                             go = true;
                         }
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("Rename")).clicked() {
                                 go = true;
                             }
@@ -11427,7 +11429,7 @@ impl IdeApp {
                         {
                             go = true;
                         }
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("Rename")).clicked() {
                                 go = true;
                             }
@@ -11486,7 +11488,7 @@ impl IdeApp {
                         }
                         None => {}
                     }
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         let label = [crate::i18n::tr_static("Export"), crate::i18n::tr_static("Import"), crate::i18n::tr_static("Restore Defaults")][mode.min(2) as usize];
                         if result.as_ref().is_none_or(|r| r.is_err()) && ui.button(label).clicked() {
                             result = Some(self.start_settings_archive(mode,&path));
@@ -11515,7 +11517,7 @@ impl IdeApp {
                                 .desired_width(320.0),
                         );
                         r.request_focus();
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("Save")).clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Enter))
                             {
@@ -11550,7 +11552,7 @@ impl IdeApp {
                                 .desired_width(320.0),
                         );
                         r.request_focus();
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("Save")).clicked()
                                 || ui.input(|i| i.key_pressed(egui::Key::Enter))
                             {
@@ -11583,7 +11585,7 @@ impl IdeApp {
                 egui::Window::new(crate::i18n::tr_static("Paste Large Text")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show_modal(ctx, |ui| {
                     let lines = text.lines().count();
                     ui.label(crate::i18n::tr_fmt("The clipboard holds {megabytes} MB ({lines} lines). Pasting it may make the editor slow.", &[("megabytes", &format!("{:.1}", text.len() as f64 / (1024.0 * 1024.0))), ("lines", &lines)]));
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui.button(crate::i18n::tr_static("Paste")).clicked() {
                             choice = Some(true);
                         }
@@ -11773,7 +11775,7 @@ impl IdeApp {
                         };
                         ui.colored_label(if e.starts_with("Registered distributions:") { theme.text_dim } else { theme.error }, message);
                     }
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui.button(crate::i18n::tr_static("Add")).clicked() {
                             go = true;
                         }
@@ -11955,7 +11957,7 @@ impl IdeApp {
                 egui::Window::new(crate::i18n::tr_static("Trust and Open Project?")).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
                     ui.label(format!("{}", root.display()));
                     ui.label(egui::RichText::new(crate::i18n::tr_static("Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers or external tools, and not the Python of its own virtual environment. Trust the project if you know its source.")).color(theme.text_dim));
-                    ui.horizontal(|ui| {
+                    crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui.button(crate::i18n::tr_static("Trust Project")).clicked() {
                             trust = true;
                             decided = true;
@@ -12300,7 +12302,7 @@ impl IdeApp {
                         if let Some(p) = b.ui(ui, &theme, true, 360.0) {
                             chosen = Some(p);
                         }
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button(crate::i18n::tr_static("Compare")).clicked() {
                                 chosen = b.selected.clone().filter(|p| p.is_file());
                             }

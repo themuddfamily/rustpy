@@ -114,7 +114,7 @@ if ui.button("Use shown directory").clicked(){state.target=state.browser.path_in
             if matches!(state.kind,MoveKind::MakeFunction|MoveKind::MakeStatic){ui.label("The old callable remains as a forwarding compatibility bridge for method values, external callers and unknown receivers.");}
             if state.kind==MoveKind::ClassVariable{ui.label("Promote one immutable literal self.attribute default into a plain class. Custom storage and descriptors are conflicts.");}
             if let Some(error)=&state.error{ui.colored_label(self.theme.error,error);}
-            ui.horizontal(|ui|{preview=ui.button("Preview").clicked();apply=ui.button("Refactor and Move").clicked();cancel=ui.button("Cancel").clicked()||ui.input(|input|input.key_pressed(egui::Key::Escape));});
+            crate::theme::spacing::dialog_buttons(ui, |ui|{preview=ui.button("Preview").clicked();apply=ui.button("Refactor and Move").clicked();cancel=ui.button("Cancel").clicked()||ui.input(|input|input.key_pressed(egui::Key::Escape));});
         });
         if apply || preview {
             match self.plan_move(&state) {

@@ -378,7 +378,7 @@ impl IdeApp {
             if let Some(error) = &preview.error {
                 ui.colored_label(egui::Color32::RED, error);
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 apply = ui
                     .add_enabled(expansion.is_some(), egui::Button::new("Apply"))
                     .clicked();

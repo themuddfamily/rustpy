@@ -147,7 +147,7 @@ impl IdeApp {
             if let Some(name) = st.confirm_remove.clone() {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(format!("Remove the remote '{name}'? Its remote-tracking branches are deleted and local branches stop tracking it.")).color(theme.warning));
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     if ui.button(egui::RichText::new("Remove").color(theme.error)).clicked() {
                         op = Some(RemoteOp::Remove(name.clone()));
                     }
@@ -174,7 +174,7 @@ impl IdeApp {
             if let Some(e) = &st.error {
                 ui.label(egui::RichText::new(e).color(theme.error));
             }
-            ui.horizontal(|ui| {
+            crate::theme::spacing::dialog_buttons(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
                         close = true;

@@ -725,7 +725,7 @@ impl IdeApp {
                 if let Err(error) = browser::validated_url(&self.web_preview.url.value) {
                     ui.label(error);
                 }
-                ui.horizontal(|ui| {
+                crate::theme::spacing::dialog_buttons(ui, |ui| {
                     go = ui
                         .add_enabled(
                             browser::validated_url(&self.web_preview.url.value).is_ok(),

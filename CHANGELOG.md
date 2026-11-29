@@ -21,6 +21,9 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   blocks list and the command line are hidden until switched on there (Show command blocks,
   Show command line), and the terminal text now sits on the tool window's own background
   with some padding around it.
+- **Dialogs:** dialogs and confirmations have consistent, more comfortable spacing: wider
+  margins around their content, a title bar that lines up with it, and room above and between
+  the buttons. The spacing grows with the UI font size.
 
 ### Fixed
 

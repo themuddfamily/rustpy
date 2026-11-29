@@ -802,7 +802,7 @@ impl Launcher {
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             done = Some(true);
                         }
-                        ui.horizontal(|ui| {
+                        crate::theme::spacing::dialog_buttons(ui, |ui| {
                             if ui.button("OK").clicked() {
                                 done = Some(true);
                             }
