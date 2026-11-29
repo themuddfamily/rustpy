@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 wasmi = { version = "=0.40.0", default-features = false, features = ["std"] }
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc"] }
 base64 = "=0.22.1"
 # Declared like rustpy-packages does (ureq is not in [workspace.dependencies]).
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

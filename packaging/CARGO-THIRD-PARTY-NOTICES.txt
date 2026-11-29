@@ -1279,17 +1279,6 @@ Text SHA-256: a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
 Notice: LICENSE-MIT
 Text SHA-256: 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
 
-const-oid@0.9.6
-------------------------------------------------------------------------
-Declared: Apache-2.0 OR MIT
-Selected: MIT
-Source: https://crates.io/api/v1/crates/const-oid/0.9.6/download
-Source SHA-256: c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8
-Notice: LICENSE-APACHE
-Text SHA-256: a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
-Notice: LICENSE-MIT
-Text SHA-256: bada9e7ed8dc00d63502053c455d7c8d7575dfb7e8277a2a832531844d900682
-
 const-random-macro@0.1.16
 ------------------------------------------------------------------------
 Declared: MIT OR Apache-2.0
@@ -1673,14 +1662,14 @@ Text SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 Notice: LICENSE-MIT
 Text SHA-256: 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-curve25519-dalek@4.1.3
+curve25519-dalek@5.1.0
 ------------------------------------------------------------------------
 Declared: BSD-3-Clause
 Selected: BSD-3-Clause
-Source: https://crates.io/api/v1/crates/curve25519-dalek/4.1.3/download
-Source SHA-256: 97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be
+Source: https://crates.io/api/v1/crates/curve25519-dalek/5.1.0/download
+Source SHA-256: 94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f
 Notice: LICENSE
-Text SHA-256: cca0bd3c4fcdba74145ef9d49c62337e2c9fbf9368288f11d0547f1b0273219f
+Text SHA-256: 9a4eec2812a40c48df5d728f1829c7ca081178ff4baad9ba2c5ff424bf656077
 
 darling@0.24.1
 ------------------------------------------------------------------------
@@ -1771,16 +1760,16 @@ Text SHA-256: 8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
 Notice: LICENSE-MIT
 Text SHA-256: 2710a622a896bba67356913d4d0492cab5465f61b2ecce6d880aeb483834fb50
 
-der@0.7.10
+der@0.8.3
 ------------------------------------------------------------------------
 Declared: Apache-2.0 OR MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/der/0.7.10/download
-Source SHA-256: e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb
+Source: https://crates.io/api/v1/crates/der/0.8.3/download
+Source SHA-256: 6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004
 Notice: LICENSE-APACHE
 Text SHA-256: a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
 Notice: LICENSE-MIT
-Text SHA-256: ad64fcb9589f162720f3cc5010ad76ca6ad3764e11861f9192c489df176bb71d
+Text SHA-256: 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
 
 deranged@0.5.9
 ------------------------------------------------------------------------
@@ -2043,25 +2032,25 @@ Text SHA-256: 8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
 Notice: https://raw.githubusercontent.com/emilk/egui/49682f8baa058bf49e011035cfbd6e825f88a5ef/LICENSE-MIT
 Text SHA-256: 95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c
 
-ed25519-dalek@2.2.0
+ed25519-dalek@3.0.0
 ------------------------------------------------------------------------
 Declared: BSD-3-Clause
 Selected: BSD-3-Clause
-Source: https://crates.io/api/v1/crates/ed25519-dalek/2.2.0/download
-Source SHA-256: 70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9
+Source: https://crates.io/api/v1/crates/ed25519-dalek/3.0.0/download
+Source SHA-256: 6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de
 Notice: LICENSE
 Text SHA-256: 7a313964a6e050794d2ad57f4863c11f6bbe055c0ae6ce2cf3b9fc45150bada3
 
-ed25519@2.2.3
+ed25519@3.0.0
 ------------------------------------------------------------------------
 Declared: Apache-2.0 OR MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/ed25519/2.2.3/download
-Source SHA-256: 115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53
+Source: https://crates.io/api/v1/crates/ed25519/3.0.0/download
+Source SHA-256: 29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a
 Notice: LICENSE-APACHE
 Text SHA-256: 78779d420019e6b4630376af8e86b6b335ee8a2f89ede6e0411e0469a326aaa4
 Notice: LICENSE-MIT
-Text SHA-256: b3470648aff02beb36d7a53240fc9260ed80ed93bd43bace6b67d7ef7336ee33
+Text SHA-256: 9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466
 
 egui-wgpu@0.36.2
 ------------------------------------------------------------------------
@@ -2429,12 +2418,12 @@ Text SHA-256: a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9
 Notice: LICENSE-MIT
 Text SHA-256: 23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e
 
-fiat-crypto@0.2.9
+fiat-crypto@0.3.0
 ------------------------------------------------------------------------
 Declared: MIT OR Apache-2.0 OR BSD-1-Clause
 Selected: MIT
-Source: https://crates.io/api/v1/crates/fiat-crypto/0.2.9/download
-Source SHA-256: 28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d
+Source: https://crates.io/api/v1/crates/fiat-crypto/0.3.0/download
+Source SHA-256: 64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24
 Notice: COPYRIGHT
 Text SHA-256: 6c935d087a2992d0f092665400a2fa99c98db58d96fbe29368f8f48182bed9aa
 Notice: LICENSE-APACHE
@@ -5063,16 +5052,16 @@ Text SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 Notice: LICENSE-MIT
 Text SHA-256: 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
 
-pkcs8@0.10.2
+pkcs8@0.11.0
 ------------------------------------------------------------------------
 Declared: Apache-2.0 OR MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/pkcs8/0.10.2/download
-Source SHA-256: f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7
+Source: https://crates.io/api/v1/crates/pkcs8/0.11.0/download
+Source SHA-256: 451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7
 Notice: LICENSE-APACHE
 Text SHA-256: a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
 Notice: LICENSE-MIT
-Text SHA-256: ad64fcb9589f162720f3cc5010ad76ca6ad3764e11861f9192c489df176bb71d
+Text SHA-256: 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa
 
 pkg-config@0.3.34
 ------------------------------------------------------------------------
@@ -5453,19 +5442,6 @@ Notice: LICENSE-APACHE
 Text SHA-256: 6df43f6f4b5d4587f3d8d71e45532c688fd168afa5fe89d571cb32fa09c4ef51
 Notice: LICENSE-MIT
 Text SHA-256: 8b6e9feec03e7c9a5facb26855cecd31662bf989b636bcfe79521bdf8ac863f0
-
-rand_core@0.6.4
-------------------------------------------------------------------------
-Declared: MIT OR Apache-2.0
-Selected: MIT
-Source: https://crates.io/api/v1/crates/rand_core/0.6.4/download
-Source SHA-256: ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c
-Notice: COPYRIGHT
-Text SHA-256: 90eb64f0279b0d9432accfa6023ff803bc4965212383697eee27a0f426d5f8d5
-Notice: LICENSE-APACHE
-Text SHA-256: 6df43f6f4b5d4587f3d8d71e45532c688fd168afa5fe89d571cb32fa09c4ef51
-Notice: LICENSE-MIT
-Text SHA-256: 209fbbe0ad52d9235e37badf9cadfe4dbdc87203179c0899e738b39ade42177b
 
 rand_core@0.9.5
 ------------------------------------------------------------------------
@@ -6252,16 +6228,16 @@ Text SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 Notice: LICENSE-MIT
 Text SHA-256: 503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c
 
-signature@2.2.0
+signature@3.0.0
 ------------------------------------------------------------------------
 Declared: Apache-2.0 OR MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/signature/2.2.0/download
-Source SHA-256: 77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de
+Source: https://crates.io/api/v1/crates/signature/3.0.0/download
+Source SHA-256: 28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5
 Notice: LICENSE-APACHE
 Text SHA-256: a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
 Notice: LICENSE-MIT
-Text SHA-256: b3470648aff02beb36d7a53240fc9260ed80ed93bd43bace6b67d7ef7336ee33
+Text SHA-256: 9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466
 
 simd-adler32@0.3.10
 ------------------------------------------------------------------------
@@ -6474,16 +6450,16 @@ Source SHA-256: 3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e
 Notice: LICENSE
 Text SHA-256: 6ac8711fb340c62ce0a4ecd463342d3fa0e8e70de697c863a2e1c0c53006003c
 
-spki@0.7.3
+spki@0.8.1
 ------------------------------------------------------------------------
 Declared: Apache-2.0 OR MIT
 Selected: MIT
-Source: https://crates.io/api/v1/crates/spki/0.7.3/download
-Source SHA-256: d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d
+Source: https://crates.io/api/v1/crates/spki/0.8.1/download
+Source SHA-256: 7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9
 Notice: LICENSE-APACHE
 Text SHA-256: a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5
 Notice: LICENSE-MIT
-Text SHA-256: c995204cc6bad2ed67dd41f7d89bb9f1a9d48e0edd745732b30640d7912089a4
+Text SHA-256: 57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88
 
 sqlite-wasm-rs@0.6.3
 ------------------------------------------------------------------------
@@ -18898,6 +18874,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
+Text SHA-256: 57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88
+========================================================================
+Copyright (c) 2021-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
 Text SHA-256: 58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79
 ========================================================================
 The MIT License (MIT)
@@ -26470,6 +26474,39 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+Text SHA-256: 9a4eec2812a40c48df5d728f1829c7ca081178ff4baad9ba2c5ff424bf656077
+========================================================================
+Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
+Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 Text SHA-256: 9a6d7a3c1b8edcc706c4b6c37f8dae9a77f02c7f9051df603f975db136b55419
 ========================================================================
 ===============================================================================
@@ -26481,6 +26518,34 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
+
+Text SHA-256: 9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466
+========================================================================
+Copyright (c) 2018-2026 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 Text SHA-256: 9bbc1b3dc4674a9ebb12c2a62f54fe3c08672539717f8d05828f684b6cc419a3
 ========================================================================
@@ -29427,34 +29492,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-Text SHA-256: ad64fcb9589f162720f3cc5010ad76ca6ad3764e11861f9192c489df176bb71d
-========================================================================
-Copyright (c) 2020-2023 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
 Text SHA-256: adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec
 ========================================================================
 Copyright 2020 the Vello Authors
@@ -30255,34 +30292,6 @@ AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR 
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
-
-Text SHA-256: b3470648aff02beb36d7a53240fc9260ed80ed93bd43bace6b67d7ef7336ee33
-========================================================================
-Copyright (c) 2018-2023 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 Text SHA-256: b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5
 ========================================================================
@@ -31490,34 +31499,6 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-Text SHA-256: bada9e7ed8dc00d63502053c455d7c8d7575dfb7e8277a2a832531844d900682
-========================================================================
-Copyright (c) 2020-2022 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 Text SHA-256: bc12b75fd81829814d843a03fa52aad0e53355b1f13665e309ff7fa33c66e5b5
 ========================================================================
@@ -32851,34 +32832,6 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option.
 
-Text SHA-256: c995204cc6bad2ed67dd41f7d89bb9f1a9d48e0edd745732b30640d7912089a4
-========================================================================
-Copyright (c) 2021-2023 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
 Text SHA-256: c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5
 ========================================================================
 Copyright (c) 2016 The Rust Project Developers
@@ -33228,74 +33181,6 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-
-Text SHA-256: cca0bd3c4fcdba74145ef9d49c62337e2c9fbf9368288f11d0547f1b0273219f
-========================================================================
-Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
-Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-1. Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-notice, this list of conditions and the following disclaimer in the
-documentation and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
-TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
-
-========================================================================
-
-Portions of curve25519-dalek were originally derived from Adam Langley's
-Go ed25519 implementation, found at <https://github.com/agl/ed25519/>,
-under the following licence:
-
-========================================================================
-
-Copyright (c) 2012 The Go Authors. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google Inc. nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
-TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
-OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Text SHA-256: cdbd06e25b8c9c5d6019949d2de8123f56d29cee4166396423d2ba8c81700845
 ========================================================================
