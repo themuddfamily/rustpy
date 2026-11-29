@@ -7,8 +7,9 @@ the [issue tracker](https://github.com/themuddfamily/rustpy/issues).
 
 ## Open
 
-No open issues are known at present. New ones are listed here as a table of area, symptom
-and state.
+| Area | Symptom | State |
+|---|---|---|
+| Terminal close test on macOS | `window_lifecycle::tests::committed_close_waits_for_live_and_dropped_terminal_reader_retirement` failed once on the macOS CI runner: the terminal's reader had already retired when the test expected it to be held open by a second descriptor of the terminal device. | Open; cause not yet established. |
 
 ## Recently fixed
 
