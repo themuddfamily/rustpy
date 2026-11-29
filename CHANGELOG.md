@@ -14,6 +14,8 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ### Fixed
 
+- **Accessibility:** the keyboard focus outline of a scrolled editor no longer draws bright
+  lines across the menu, toolbar, navigation bar and status bar; it outlines the visible part.
 - **Project (Windows):** saving settings could, in the instant the settings file was being
   replaced, be mistaken for a change outside the configuration directory, which rescanned
   the project and could queue the settings files for upload to deployment servers.
