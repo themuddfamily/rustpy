@@ -18,6 +18,10 @@ on:
         description: Build Linux and macOS packages (requires platform-specific native evidence)
         type: boolean
         default: false
+      windows:
+        description: Build the Windows packages (publishing needs them)
+        type: boolean
+        default: true
       reuse_binary:
         description: Package a binary this workflow already built for this commit instead of compiling it again
         type: boolean
@@ -35,7 +39,9 @@ env:
 jobs:
   linux:
     if: ${{ inputs.other_platforms }}
+    timeout-minutes: 120
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -55,18 +61,59 @@ jobs:
           cargo fetch --locked --manifest-path qa/Cargo.toml
           cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
       - name: Native graphics and embedded WebKitGTK dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev
-      - run: cargo build --locked --release -p rustpy --target ${{ matrix.target }} --features native-web-preview
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev cpio
+      # Links through the recorder: the packagers below bind each package's licence evidence
+      # to the retained linker map, trace and link record of this exact executable.
+      - name: Release executable with retained link evidence
+        run: scripts/build-linux-release.sh '${{ matrix.target }}'
       - name: Linux archive and native packages
         env:
           RUSTPY_NO_BUILD: '1'
         run: |
           packaging/linux/build-tar.sh '${{ matrix.target }}'
-          packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
           packaging/linux/build-deb.sh --no-build --target '${{ matrix.target }}' -o target/debian
           packaging/linux/build-rpm.sh --no-build --target '${{ matrix.target }}'
-      - name: Checksums
-        run: python3 scripts/release-checksums.py target/dist target/appimage target/debian target/generate-rpm --output target/SHA256SUMS
+      # The AppImage embeds the AppImage runtime, a separate static executable: it stays
+      # disabled until a reviewed runtime and its source and licence evidence are supplied
+      # (APPIMAGETOOL_RUNTIME_FILE and a runtime manifest that covers it).
+      - name: AppImage
+        if: ${{ false }}
+        run: packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
+      # One flat directory each for the packages and for the licence evidence beside them.
+      - name: Collect the Linux packages
+        run: |
+          mkdir -p target/linux-assets target/linux-licenses
+          mv target/dist/*-native-licenses.zip target/debian/*-native-licenses.zip target/generate-rpm/*-native-licenses.zip target/linux-licenses/
+          mv target/dist/*.tar.gz target/debian/*.deb target/generate-rpm/*.rpm target/linux-assets/
+          python3 scripts/release-checksums.py target/linux-assets target/linux-licenses --output target/SHA256SUMS
+          cat target/SHA256SUMS
+      - name: Package acceptance
+        run: |
+          echo "RUSTPY_PACKAGE_ACCEPTANCE_DIR=$RUNNER_TEMP/rustpy-package-acceptance" >> "$GITHUB_ENV"
+          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" scripts/test-linux-packages.sh target/linux-assets
+      # The packages are already compressed: do not deflate them again.
+      - name: Retain candidate Linux packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.target }}
+          path: target/linux-assets
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain the licence evidence for these packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-native-licenses-${{ matrix.target }}
+          path: target/linux-licenses
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain package acceptance
+        if: ${{ always() && env.RUSTPY_PACKAGE_ACCEPTANCE_DIR != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-acceptance-${{ matrix.target }}
+          path: ${{ env.RUSTPY_PACKAGE_ACCEPTANCE_DIR }}
+          retention-days: 7
+          if-no-files-found: warn
   # Windows releases are built in two halves. build-binary compiles and links rustpy.exe,
   # records and verifies its link-time licence evidence and stages the licence evidence bundle
   # (corresponding source and native evidence) bound to that exact executable; package turns
@@ -74,6 +121,7 @@ jobs:
   # acceptance and publishes the bundle once, beside the packages rather than inside them. With reuse_binary, a binary that this
   # workflow already built for the same commit and target is packaged without compiling again.
   binary-lookup:
+    if: ${{ inputs.windows }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -412,10 +460,16 @@ jobs:
     # `package` runs after a skipped `build-binary` when the binary is reused; without an
     # explicit status check a skipped ancestor would skip this job too.
     if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' }}
-    needs: package
+    needs: [package, linux, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      # Linux and macOS packages join the release when their jobs ran and passed; a failed
+      # or unrequested platform is left out and named in the notes, without holding back
+      # the Windows packages.
+      RELEASE_LINUX: ${{ needs.linux.result == 'success' }}
+      RELEASE_MACOS: ${{ needs.macos.result == 'success' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -424,6 +478,18 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: windows-*
+          path: target/release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.linux.result == 'success' }}
+        with:
+          pattern: linux-*
+          path: target/release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.macos.result == 'success' }}
+        with:
+          pattern: macos-*
           path: target/release-assets
           merge-multiple: true
       - name: Prepare version and checksums
@@ -448,11 +514,33 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/release-notes.sh "$RELEASE_TAG" > target/release-notes.md
-          cat >> target/release-notes.md <<'NOTES'
-
-          Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers; each carries LICENSE and THIRD-PARTY-NOTICES.txt. The corresponding source and licence evidence for each architecture's build is the matching rustpy-<version>-windows-<arch>-native-licenses.zip asset. SHA256SUMS contains the download checksums.
-
-          Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures. These packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Linux, macOS and Microsoft Store packages are not included.
-          NOTES
+          platforms=()
+          missing=('Microsoft Store')
+          {
+            echo
+            echo 'Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers.'
+            if [ "$RELEASE_LINUX" = true ]; then
+              platforms+=(linux)
+              echo 'Linux x86_64 and aarch64 packages are a tar archive, a .deb and an .rpm, built on Ubuntu 24.04: they need glibc 2.39 or newer and the unixODBC runtime (libodbc.so.2) of the system.'
+            else
+              missing+=(Linux)
+            fi
+            if [ "$RELEASE_MACOS" = true ]; then
+              platforms+=(macos)
+              echo 'The macOS disk image holds a universal (Apple Silicon and Intel) application.'
+            else
+              missing+=(macOS)
+            fi
+            echo 'Every package carries LICENSE and THIRD-PARTY-NOTICES.txt. The corresponding source and licence evidence of each build is the asset whose name ends in -native-licenses.zip beside its package. SHA256SUMS contains the download checksums.'
+            echo
+            echo 'Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures.'
+            if [ "$RELEASE_LINUX" = true ]; then
+              echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package, and installing and removing the .deb on Ubuntu 24.04; the .rpm was not installed on an RPM-based system.'
+            fi
+            if [ "$RELEASE_MACOS" = true ]; then
+              echo 'The macOS application is checked for both architectures and command-line startup; it is not signed with a Developer ID or notarized, so Gatekeeper asks for confirmation on first launch.'
+            fi
+            echo "The packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Not included: $(IFS=,; echo "${missing[*]}" | sed 's/,/, /g') packages."
+          } >> target/release-notes.md
           bash scripts/publish-release.sh "$RELEASE_TAG" "$RELEASE_SHA" \
-            target/release-assets target/release-notes.md
+            target/release-assets target/release-notes.md "${platforms[@]}"

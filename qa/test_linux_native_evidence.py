@@ -15,7 +15,7 @@ EVIDENCE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(EVIDENCE)
 
 
-def elf(code=b'\xc3', debug=b'producer debug paths'):
+def elf(code=b'\xc3', debug=b'producer debug paths', entry_size=0):
     names = b'\0.text\0.debug_info\0.shstrtab\0'
     body = code + debug + names
     section_offset = (64 + len(body) + 7) & ~7
@@ -23,7 +23,7 @@ def elf(code=b'\xc3', debug=b'producer debug paths'):
     header = struct.pack('<HHIQQQIHHHHHH', 3, 62, 1, 0x401000, 0, section_offset, 0,
                          64, 0, 0, 64, 4, 3)
     sections = [(0,) * 10,
-                (1, 1, 6, 0x401000, 64, len(code), 0, 0, 1, 0),
+                (1, 1, 6, 0x401000, 64, len(code), 0, 0, 1, entry_size),
                 (7, 1, 0, 0, 64 + len(code), len(debug), 0, 0, 1, 0),
                 (19, 3, 0, 0, 64 + len(code) + len(debug), len(names), 0, 0, 1, 0)]
     return ident + header + body + b'\0' * (section_offset - 64 - len(body)) + b''.join(
@@ -42,6 +42,9 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         linked.write_bytes(elf())
         packaged.write_bytes(elf(debug=b''))
         self.assertNotEqual(EVIDENCE.digest(linked), EVIDENCE.digest(packaged))
+        self.assertEqual(EVIDENCE.allocated_sections(linked), EVIDENCE.allocated_sections(packaged))
+        # strip rewrites the entry size that lld leaves at 0 for pointer arrays.
+        packaged.write_bytes(elf(debug=b'', entry_size=8))
         self.assertEqual(EVIDENCE.allocated_sections(linked), EVIDENCE.allocated_sections(packaged))
         packaged.write_bytes(elf(code=b'\x90', debug=b''))
         self.assertNotEqual(EVIDENCE.allocated_sections(linked), EVIDENCE.allocated_sections(packaged))

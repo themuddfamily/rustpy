@@ -69,6 +69,8 @@ SOURCES = [
      'packaging/NOTICE-native-runtime-dependencies.txt'),
     ('Rust standard library and compiler runtime (statically linked)',
      'packaging/NOTICE-rust-runtime.txt'),
+    ('GNU C Library and GCC runtime (Linux builds)',
+     'packaging/NOTICE-linux-system-runtime.txt'),
     ('Microsoft Visual C++ CRT and Windows SDK (Windows builds)',
      'packaging/NOTICE-microsoft-runtime.txt'),
     ('Microsoft WebView2 SDK 1.0.3800.47 license (WebView2 Loader, Windows builds)',
