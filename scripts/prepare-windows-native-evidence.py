@@ -34,9 +34,9 @@ NOTICE_SPEC.loader.exec_module(CARGO_NOTICES)
 LINK_SPEC = importlib.util.spec_from_file_location('windows_link_recorder', ROOT / 'scripts/record-native-link.py')
 LINK_RECORDER = importlib.util.module_from_spec(LINK_SPEC)
 LINK_SPEC.loader.exec_module(LINK_RECORDER)
-VS_TERMS = 'https://visualstudio.microsoft.com/wp-content/uploads/2024/03/Visual-Studio-2022-Diagnostic-Build-Tools-Agent-License_Update-March-2024_EN.docx'
-VS_PRODUCT_TERMS = 'https://visualstudio.microsoft.com/wp-content/uploads/2021/11/Visual-Studio-2022-Enterprise-Professional-License-EN.docx'
-VS_RUNTIME_TERMS = 'https://visualstudio.microsoft.com/wp-content/uploads/2021/09/Visual-C-Runtime-2015-2022-License-1.docx'
+VS_TERMS = 'https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Diagnostic-Build-Tools-Agent-License_Update-March-2024_EN-2-1.docx'
+VS_PRODUCT_TERMS = 'https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-Studio-2022-Enterprise-Professional-License-EN-2-1.docx'
+VS_RUNTIME_TERMS = 'https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-C-Runtime-2015-2022-License-1-2-1.docx'
 VS_REDIST = 'https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution'
 VS_GUIDANCE = 'https://www.microsoft.com/licensing/guidance/Visual-Studio'
 CRT_DESCRIPTION = 'https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features?view=msvc-170'
@@ -45,9 +45,9 @@ VISUAL_STUDIO_PROFILES = {
     17: {'year': '2022', 'tools_terms': VS_TERMS, 'product_terms': VS_PRODUCT_TERMS,
          'runtime_terms': VS_RUNTIME_TERMS, 'redist': VS_REDIST},
     18: {'year': '2026',
-         'tools_terms': 'https://visualstudio.microsoft.com/wp-content/uploads/2025/10/Visual_Studio_2026-License-Diagnostic_and_Build_Tools_ENU.docx',
-         'product_terms': 'https://visualstudio.microsoft.com/wp-content/uploads/2025/10/Visual_Studio_2026-License-Enterprise_Professional_ENU.docx',
-         'runtime_terms': 'https://visualstudio.microsoft.com/wp-content/uploads/2025/10/Visual-C-V14-License-Redistributable_and_Runtime_ENU.docx',
+         'tools_terms': 'https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual_Studio_2026-License-Diagnostic_and_Build_Tools_ENU-2-1.docx',
+         'product_terms': 'https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual_Studio_2026-License-Enterprise_Professional_ENU-2-1.docx',
+         'runtime_terms': 'https://visualstudio.microsoft.com/wp-content/uploads/2026/07/Visual-C-V14-License-Redistributable_and_Runtime_ENU-2-1.docx',
          'redist': 'https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution'},
 }
 
