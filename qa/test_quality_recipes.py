@@ -96,7 +96,7 @@ class QualityRecipes(unittest.TestCase):
         self.assertNotIn('\n  push:', trigger)
         self.assertNotIn('\n  pull_request:', trigger)
         self.assertIn('  workflow_dispatch:\n    inputs:\n', trigger)
-        for name in ('publish', 'sandbox_packages', 'linux', 'macos'):
+        for name in ('publish', 'sandbox_packages', 'macos'):
             option = []
             for line in trigger.split(f'      {name}:\n', 1)[1].splitlines():
                 if line and not line.startswith('        '):

@@ -2,16 +2,17 @@
 
 Use this list when preparing a RustPy release. Dispatch `.github/workflows/release.yml`
 by hand with `publish=false` for a dry run, then use `publish=true` only after its artifacts
-have been checked. The default run builds and tests Windows x64 and ARM64 packages. The
-other inputs (all `false` by default) add to it:
+have been checked. The default run builds and tests the Windows x64 and ARM64 packages and
+the Linux x86_64 and aarch64 packages. Its inputs:
 
-- `linux` builds the tar archive, `.deb` and `.rpm` for x86_64 and aarch64 with their licence
-  evidence and runs `scripts/test-linux-packages.sh` on them. When the run publishes, the
-  Linux packages join the release if both Linux jobs passed; a failed Linux job leaves them
-  out (the release notes say so) and does not hold back the Windows packages.
-- `sandbox_packages` builds the Snap for both architectures, installs it on the runner and
+- `linux` (default `true`) builds the tar archive, `.deb` and `.rpm` for x86_64 and aarch64
+  with their licence evidence and runs `scripts/test-linux-packages.sh` on them. When the
+  run publishes, the Linux packages join the release if both Linux jobs passed; a failed
+  Linux job leaves them out (the release notes say so) and does not hold back the Windows
+  packages.
+- `sandbox_packages` (default `false`) builds the Snap for both architectures, installs it on the runner and
   keeps it as a workflow artifact. It is not published.
-- `macos` builds the universal disk image. It does not pass yet and its result is not
+- `macos` (default `false`) builds the universal disk image. It does not pass yet and its result is not
   distributable: see the macOS section of [packaging/README.md](../packaging/README.md).
 - `windows=false` skips the Windows packages for a dry run of the other platforms; nothing
   can be published without them.

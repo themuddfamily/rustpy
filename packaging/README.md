@@ -446,9 +446,9 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
    `cargo test --workspace` and the headless smoke test (`scripts/smoke.sh`).
 2. Dispatch `.github/workflows/release.yml` by hand (`workflow_dispatch`) with
    `publish=false` for a dry run. By default it builds Windows x64 and ARM64 portable ZIPs,
-   setup executables and MSI installers on native runners. `linux=true` adds the Linux tar
-   archives, `.deb` and `.rpm` packages, which are published with the release when their
-   jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow artifact;
+   setup executables and MSI installers on native runners, and the Linux tar archives,
+   `.deb` and `.rpm` packages (`linux`, on by default), which are published with the release
+   when their jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow artifact;
    `macos=true` attempts the macOS disk image, which is not distributable yet. The
    AppImage, Flatpak and Microsoft Store jobs stay disabled.
 3. `scripts/build-windows-release.ps1` builds with the static CRT and records the compiler,

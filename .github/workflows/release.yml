@@ -1,6 +1,6 @@
 name: Release builds
-# Manual release workflow: Windows packages by default; the Linux packages, the Snap, the
-# macOS disk image and publishing a GitHub release are opt-in inputs.
+# Manual release workflow: Windows and Linux packages by default; the Snap, the macOS disk
+# image and publishing a GitHub release are opt-in inputs.
 # The Microsoft Store (MSIX) steps stay disabled until the package identity in
 # packaging/windows/msix/identity.env is replaced with real Partner Center values.
 on:
@@ -17,7 +17,7 @@ on:
       linux:
         description: Build and test the Linux packages (tar archive, .deb, .rpm); published when publishing
         type: boolean
-        default: false
+        default: true
       macos:
         description: Build the macOS disk image (not yet distributable, see packaging/README.md)
         type: boolean
@@ -503,16 +503,15 @@ jobs:
     # `package` runs after a skipped `build-binary` when the binary is reused; without an
     # explicit status check a skipped ancestor would skip this job too.
     if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' }}
-    needs: [package, linux, macos]
+    needs: [package, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
-      # Linux and macOS packages join the release when their jobs ran and passed; a failed
-      # or unrequested platform is left out and named in the notes, without holding back
-      # the Windows packages.
+      # The Linux packages join the release when both Linux jobs ran and passed; otherwise
+      # they are left out and named in the notes, without holding back the Windows
+      # packages. The macOS disk image is not distributable yet and is never published.
       RELEASE_LINUX: ${{ needs.linux.result == 'success' }}
-      RELEASE_MACOS: ${{ needs.macos.result == 'success' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -527,12 +526,6 @@ jobs:
         if: ${{ needs.linux.result == 'success' }}
         with:
           pattern: linux-*
-          path: target/release-assets
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        if: ${{ needs.macos.result == 'success' }}
-        with:
-          pattern: macos-*
           path: target/release-assets
           merge-multiple: true
       - name: Prepare version and checksums
@@ -558,7 +551,7 @@ jobs:
           set -euo pipefail
           bash scripts/release-notes.sh "$RELEASE_TAG" > target/release-notes.md
           platforms=()
-          missing=('Microsoft Store')
+          missing=('Microsoft Store' macOS)
           {
             echo
             echo 'Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers.'
@@ -568,20 +561,11 @@ jobs:
             else
               missing+=(Linux)
             fi
-            if [ "$RELEASE_MACOS" = true ]; then
-              platforms+=(macos)
-              echo 'The macOS disk image holds a universal (Apple Silicon and Intel) application.'
-            else
-              missing+=(macOS)
-            fi
             echo 'Every package carries LICENSE and THIRD-PARTY-NOTICES.txt. The corresponding source and licence evidence of each build is the asset whose name ends in -native-licenses.zip beside its package. SHA256SUMS contains the download checksums.'
             echo
             echo 'Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures.'
             if [ "$RELEASE_LINUX" = true ]; then
-              echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package, and installing and removing the .deb on Ubuntu 24.04; the .rpm was not installed on an RPM-based system.'
-            fi
-            if [ "$RELEASE_MACOS" = true ]; then
-              echo 'The macOS application is checked for both architectures and command-line startup; it is not signed with a Developer ID or notarized, so Gatekeeper asks for confirmation on first launch.'
+              echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package, installing and removing the .deb on Ubuntu 24.04, and installing and removing the .rpm with dnf in a Fedora container.'
             fi
             echo "The packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Not included: $(IFS=,; echo "${missing[*]}" | sed 's/,/, /g') packages."
           } >> target/release-notes.md
