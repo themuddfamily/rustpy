@@ -34,5 +34,7 @@ install -m644 LICENSE "$stage/LICENSE"
 install -m644 packaging/linux/rustpy.desktop packaging/linux/rustpy.svg packaging/linux/rustpy-mime.xml "$stage/"
 # Corresponding source and licence evidence for this exact binary: published beside the
 # archive (THIRD-PARTY-NOTICES.txt names it), not inside it.
+source packaging/linux/native-evidence.sh
+linux_native_manifest "$base" "$target" "$stage/rustpy" "$stage" tar
 python3 packaging/stage-native-licenses.py --binary "$stage/rustpy" --runtime-root "$stage" --output "$out/rustpy-$version-linux-$arch-native-licenses.zip"
 tar -C "$stage" -czf "$out/rustpy-$version-linux-$arch.tar.gz" rustpy rustpy.desktop rustpy.svg rustpy-mime.xml LICENSE THIRD-PARTY-NOTICES.txt

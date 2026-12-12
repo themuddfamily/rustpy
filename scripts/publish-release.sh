@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
-# Publish checked Windows assets, resuming an unpublished draft when present.
+# Publish checked release assets, resuming an unpublished draft when present.
+# The Windows packages are always required; name `linux` and/or `macos` after the notes
+# file to require and publish that platform's packages too.
 set -euo pipefail
 
-if (( $# != 4 )); then
-  echo "Usage: publish-release.sh TAG REVISION ASSET_DIRECTORY NOTES_FILE" >&2
+if (( $# < 4 || $# > 6 )); then
+  echo "Usage: publish-release.sh TAG REVISION ASSET_DIRECTORY NOTES_FILE [linux] [macos]" >&2
   exit 2
 fi
+linux=0
+macos=0
+for platform in "${@:5}"; do
+  case "$platform" in
+    linux) linux=1 ;;
+    macos) macos=1 ;;
+    *) echo "publish-release: unknown platform: $platform" >&2; exit 2 ;;
+  esac
+done
 tag=$1
 revision=$2
 assets=$(realpath "$3")
@@ -26,8 +37,21 @@ for arch in x86_64 arm64; do
   expected+=("rustpy-$version-windows-$arch-native-licenses.zip")
 done
 expected+=("rustpy-$version-windows-x64.msi" "rustpy-$version-windows-arm64.msi")
+# Debian and RPM versions spell a pre-release separator as "~".
+package_version=${version//-/\~}
+if (( linux )); then
+  for arch in x86_64:amd64 aarch64:arm64; do
+    for name in "rustpy-$version-linux-${arch%%:*}" "rustpy_$package_version-1_${arch##*:}" "rustpy-$package_version-1.${arch%%:*}"; do
+      expected+=("$name-native-licenses.zip")
+    done
+    expected+=("rustpy-$version-linux-${arch%%:*}.tar.gz" "rustpy_$package_version-1_${arch##*:}.deb" "rustpy-$package_version-1.${arch%%:*}.rpm")
+  done
+fi
+if (( macos )); then
+  expected+=("RustPy-$version-universal.dmg" "RustPy-$version-universal-native-licenses.zip")
+fi
 
-# A checksum index must describe exactly both complete architecture sets.
+# A checksum index must describe exactly the complete package set of every platform.
 python3 - "$assets" "${expected[@]}" <<'PYTHON'
 import hashlib
 from pathlib import Path
@@ -43,7 +67,8 @@ for line in (root / 'SHA256SUMS').read_text().splitlines():
         raise SystemExit('Invalid, duplicate or unexpected release checksum entry')
     entries[match[2]] = match[1]
 if set(entries) != expected:
-    raise SystemExit('Release checksums must cover all six Windows packages and both licence evidence assets')
+    raise SystemExit('Release checksums must cover every expected package and licence evidence asset: missing '
+                     + ', '.join(sorted(expected - set(entries))))
 for name, digest in entries.items():
     path = root / name
     if not path.is_file() or path.stat().st_size == 0:

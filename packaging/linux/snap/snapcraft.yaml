@@ -8,7 +8,7 @@
 # Store publishes them; locally, install with `sudo snap install --classic --dangerous`.
 #
 # Like the .deb, the binary uses the host's C library and graphics stack (no ELF patching),
-# so it runs on systems at least as new as the core22 build base (glibc 2.35, Ubuntu 22.04).
+# so it runs on systems at least as new as the core24 build base (glibc 2.39, Ubuntu 24.04).
 name: rustpy
 title: RustPy
 summary: Python IDE written in Rust
@@ -22,9 +22,9 @@ base: core24
 confinement: classic
 license: Apache-2.0
 icon: packaging/linux/rustpy.svg
-architectures:
-  - build-on: amd64
-  - build-on: arm64
+platforms:
+  amd64:
+  arm64:
 
 apps:
   rustpy:
@@ -59,8 +59,15 @@ parts:
       esac
     override-build: |
       python3 packaging/update-notices.py --check
-      cargo build --locked --release -p rustpy --features native-web-preview
-      install -Dm755 target/release/rustpy "$CRAFT_PART_INSTALL/bin/rustpy"
+      # The licence evidence reads the .crate archives of all three lockfiles.
+      cargo fetch --locked
+      cargo fetch --locked --manifest-path qa/Cargo.toml
+      cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
+      # Links through the recorder and keeps the link evidence in target/linux-evidence.
+      # The search path finds the staged unixODBC (and the libltdl it loads) inside the
+      # snap, so the host needs neither; every other library still comes from the host.
+      RUSTPY_RELEASE_LINK_ARGS="-Wl,--disable-new-dtags,-rpath,\$ORIGIN/../usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR" scripts/build-linux-release.sh
+      install -Dm755 "target/$(rustc -vV | sed -n 's/^host: //p')/release/rustpy" "$CRAFT_PART_INSTALL/bin/rustpy"
       install -Dm644 THIRD-PARTY-NOTICES.txt "$CRAFT_PART_INSTALL/usr/share/doc/rustpy/THIRD-PARTY-NOTICES.txt"
       install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/doc/rustpy/LICENSE"
       strip --strip-debug "$CRAFT_PART_INSTALL/bin/rustpy"
@@ -69,9 +76,12 @@ parts:
       install -Dm644 packaging/linux/dev.rustpy.RustPy.metainfo.xml "$CRAFT_PART_INSTALL/usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml"
     override-prime: |
       craftctl default
-      cd "$CRAFT_PART_SRC"
-      # Corresponding source and licence evidence for the primed binary: written to the project
-      # directory (build-snap.sh publishes it beside the .snap), not into the snap.
+      cd "$CRAFT_PART_BUILD"
+      # Corresponding source and licence evidence for the primed binary and the libraries
+      # staged beside it: written to the project directory (build-snap.sh publishes it
+      # beside the .snap), not into the snap.
+      . packaging/linux/native-evidence.sh
+      linux_native_manifest "$CRAFT_PART_BUILD/target" "" "$CRAFT_PRIME/bin/rustpy" "$CRAFT_PRIME" snap
       python3 packaging/stage-native-licenses.py --binary "$CRAFT_PRIME/bin/rustpy" --runtime-root "$CRAFT_PRIME" --output "$CRAFT_PROJECT_DIR/rustpy-snap-native-licenses.zip"
 
 lint:

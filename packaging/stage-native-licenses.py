@@ -80,7 +80,8 @@ def uncovered_notices(bundle, notices):
             relative = entry['path'].replace('\\', '/')  # recorded with the build host's separator
             name = relative.rsplit('/', 1)[-1]
             retained[name.split('-', 1)[1] if '-' in name else name] = bundle / relative
-        sources = record.get('source_archives') or {}
+        # Evidence is retained under its file name: a manifest may keep it in subdirectories.
+        sources = [name.replace('\\', '/').rsplit('/', 1)[-1] for name in record.get('source_archives') or {}]
         if any(name.startswith('rust-src-') for name in sources):
             for name in sources:
                 if name.startswith('rust-src-'):
@@ -96,7 +97,7 @@ def uncovered_notices(bundle, notices):
                         missing.append(f'{label}: compiler-rt LICENSE.TXT')
             continue
         for name in record.get('license_files', []):
-            path = retained.get(name)
+            path = retained.get(name.replace('\\', '/').rsplit('/', 1)[-1])
             if path is None:
                 missing.append(f'{label}: {name} was not retained')
             elif path.suffix.lower() in DOCUMENT_SUFFIXES:

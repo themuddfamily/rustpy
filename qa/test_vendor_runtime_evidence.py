@@ -301,7 +301,8 @@ class WindowsProducerTests(unittest.TestCase):
         self.assertEqual(legacy['year'], '2022')
         self.assertEqual(current['year'], '2026')
         self.assertNotEqual(legacy['tools_terms'], current['tools_terms'])
-        self.assertIn('/2025/10/', current['runtime_terms'])
+        self.assertIn('Visual-C-V14-License-Redistributable_and_Runtime', current['runtime_terms'])
+        self.assertNotIn('2022', current['runtime_terms'])
         self.assertTrue(current['redist'].endswith('/2026/redistribution'))
         for version in ('', '19.0.1', '18.0-preview', None):
             with self.subTest(version=version), self.assertRaises(ValueError):

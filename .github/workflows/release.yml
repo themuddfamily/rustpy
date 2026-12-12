@@ -1,6 +1,6 @@
 name: Release builds
-# Manual Windows release workflow; other platform packaging is an explicit opt-in.
-# Publishing a GitHub release and building the Flatpak/Snap packages are opt-in inputs.
+# Manual release workflow: Windows and Linux packages by default; the Snap, the macOS disk
+# image and publishing a GitHub release are opt-in inputs.
 # The Microsoft Store (MSIX) steps stay disabled until the package identity in
 # packaging/windows/msix/identity.env is replaced with real Partner Center values.
 on:
@@ -11,13 +11,21 @@ on:
         type: boolean
         default: false
       sandbox_packages:
-        description: Build Flatpak and Snap packages (needs preprovisioned runners)
+        description: Build and test the Snap package (retained as an artifact, not published)
         type: boolean
         default: false
-      other_platforms:
-        description: Build Linux and macOS packages (requires platform-specific native evidence)
+      linux:
+        description: Build and test the Linux packages (tar archive, .deb, .rpm); published when publishing
+        type: boolean
+        default: true
+      macos:
+        description: Build the macOS disk image (not yet distributable, see packaging/README.md)
         type: boolean
         default: false
+      windows:
+        description: Build the Windows packages (publishing needs them)
+        type: boolean
+        default: true
       reuse_binary:
         description: Package a binary this workflow already built for this commit instead of compiling it again
         type: boolean
@@ -34,8 +42,10 @@ env:
   RUST_TEST_THREADS: '2'
 jobs:
   linux:
-    if: ${{ inputs.other_platforms }}
+    if: ${{ inputs.linux }}
+    timeout-minutes: 120
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -55,18 +65,60 @@ jobs:
           cargo fetch --locked --manifest-path qa/Cargo.toml
           cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
       - name: Native graphics and embedded WebKitGTK dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev
-      - run: cargo build --locked --release -p rustpy --target ${{ matrix.target }} --features native-web-preview
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev cpio
+      # Links through the recorder: the packagers below bind each package's licence evidence
+      # to the retained linker map, trace and link record of this exact executable.
+      - name: Release executable with retained link evidence
+        run: scripts/build-linux-release.sh '${{ matrix.target }}'
       - name: Linux archive and native packages
         env:
           RUSTPY_NO_BUILD: '1'
         run: |
           packaging/linux/build-tar.sh '${{ matrix.target }}'
-          packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
           packaging/linux/build-deb.sh --no-build --target '${{ matrix.target }}' -o target/debian
           packaging/linux/build-rpm.sh --no-build --target '${{ matrix.target }}'
-      - name: Checksums
-        run: python3 scripts/release-checksums.py target/dist target/appimage target/debian target/generate-rpm --output target/SHA256SUMS
+      # The AppImage embeds the AppImage runtime, a separate static executable: it stays
+      # disabled until a reviewed runtime and its source and licence evidence are supplied
+      # (APPIMAGETOOL_RUNTIME_FILE and a runtime manifest that covers it).
+      - name: AppImage
+        if: ${{ false }}
+        run: packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
+      # One flat directory each for the packages and for the licence evidence beside them.
+      - name: Collect the Linux packages
+        run: |
+          mkdir -p target/linux-assets target/linux-licenses
+          mv target/dist/*-native-licenses.zip target/debian/*-native-licenses.zip target/generate-rpm/*-native-licenses.zip target/linux-licenses/
+          mv target/dist/*.tar.gz target/debian/*.deb target/generate-rpm/*.rpm target/linux-assets/
+          python3 scripts/release-checksums.py target/linux-assets target/linux-licenses --output target/SHA256SUMS
+          cat target/SHA256SUMS
+      - name: Package acceptance
+        run: |
+          echo "RUSTPY_PACKAGE_ACCEPTANCE_DIR=$RUNNER_TEMP/rustpy-package-acceptance" >> "$GITHUB_ENV"
+          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" \
+            RUSTPY_RPM_TEST_IMAGE=registry.fedoraproject.org/fedora:latest scripts/test-linux-packages.sh target/linux-assets
+      # The packages are already compressed: do not deflate them again.
+      - name: Retain candidate Linux packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.target }}
+          path: target/linux-assets
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain the licence evidence for these packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-native-licenses-${{ matrix.target }}
+          path: target/linux-licenses
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain package acceptance
+        if: ${{ always() && env.RUSTPY_PACKAGE_ACCEPTANCE_DIR != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-acceptance-${{ matrix.target }}
+          path: ${{ env.RUSTPY_PACKAGE_ACCEPTANCE_DIR }}
+          retention-days: 7
+          if-no-files-found: warn
   # Windows releases are built in two halves. build-binary compiles and links rustpy.exe,
   # records and verifies its link-time licence evidence and stages the licence evidence bundle
   # (corresponding source and native evidence) bound to that exact executable; package turns
@@ -74,6 +126,7 @@ jobs:
   # acceptance and publishes the bundle once, beside the packages rather than inside them. With reuse_binary, a binary that this
   # workflow already built for the same commit and target is packaged without compiling again.
   binary-lookup:
+    if: ${{ inputs.windows }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -376,7 +429,7 @@ jobs:
           path: target/msix/*.msixbundle
           if-no-files-found: error
   macos:
-    if: ${{ inputs.other_platforms }}
+    if: ${{ inputs.macos }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -399,23 +452,66 @@ jobs:
       - run: cd target/macos && shasum -a 256 *.dmg > SHA256SUMS
   sandbox-packages:
     if: ${{ inputs.sandbox_packages }}
+    timeout-minutes: 150
     strategy:
+      fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      # flatpak-builder, snapcraft and the pinned SDK/runtime must be preprovisioned.
-      - run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle
-      - run: packaging/linux/build-snap.sh
+      - uses: dtolnay/rust-toolchain@stable
+      # The Flatpak links against the GNOME SDK's toolchain, for which there is no linkage
+      # evidence producer yet (the Linux one reads Ubuntu package metadata): it stays
+      # disabled until one exists. It also needs flatpak-builder and the pinned SDK.
+      - name: Flatpak bundle
+        if: ${{ false }}
+        run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle
+      - name: snapcraft
+        run: sudo snap install snapcraft --classic
+      # Destructive mode builds on the runner itself, an Ubuntu 24.04 host like the core24
+      # base, and installs the build packages: it runs as root with the runner's toolchain.
+      - name: Snap package
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" packaging/linux/build-snap.sh --destructive-mode
+          sudo chown -R "$(id -u):$(id -g)" target/snap
+      # Without the host's unixODBC the executable starts only with the library the snap carries.
+      - name: Snap acceptance
+        run: |
+          set -euo pipefail
+          version="$(awk -F'"' '/^\[/ { s = $0 } s == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
+          sudo apt-get remove -y libodbc2
+          if ldconfig -p | grep -q 'libodbc\.so\.2'; then echo 'the host still provides unixODBC' >&2; exit 1; fi
+          sudo snap install --classic --dangerous target/snap/rustpy_*.snap
+          text="$(RUSTPY_CONFIG_DIR="$RUNNER_TEMP/snap-config" timeout 60 /snap/bin/rustpy --version)"
+          [ "$text" = "RustPy $version" ] || { echo "unexpected version output: $text" >&2; exit 1; }
+          RUSTPY_CONFIG_DIR="$RUNNER_TEMP/snap-config" timeout 60 /snap/bin/rustpy --help | grep -q rustpy
+          sudo snap remove rustpy
+          [ ! -e /snap/bin/rustpy ]
+          (cd target/snap && sha256sum rustpy_* > SHA256SUMS && cat SHA256SUMS)
+      - name: Retain the candidate Snap and its licence evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-snap-${{ runner.arch }}
+          path: |
+            target/snap/*.snap
+            target/snap/*-native-licenses.zip
+            target/snap/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
   publish:
     # `package` runs after a skipped `build-binary` when the binary is reused; without an
     # explicit status check a skipped ancestor would skip this job too.
     if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' }}
-    needs: package
+    needs: [package, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      # The Linux packages join the release when both Linux jobs ran and passed; otherwise
+      # they are left out and named in the notes, without holding back the Windows
+      # packages. The macOS disk image is not distributable yet and is never published.
+      RELEASE_LINUX: ${{ needs.linux.result == 'success' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -424,6 +520,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: windows-*
+          path: target/release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.linux.result == 'success' }}
+        with:
+          pattern: linux-*
           path: target/release-assets
           merge-multiple: true
       - name: Prepare version and checksums
@@ -448,11 +550,24 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/release-notes.sh "$RELEASE_TAG" > target/release-notes.md
-          cat >> target/release-notes.md <<'NOTES'
-
-          Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers; each carries LICENSE and THIRD-PARTY-NOTICES.txt. The corresponding source and licence evidence for each architecture's build is the matching rustpy-<version>-windows-<arch>-native-licenses.zip asset. SHA256SUMS contains the download checksums.
-
-          Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures. These packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Linux, macOS and Microsoft Store packages are not included.
-          NOTES
+          platforms=()
+          missing=('Microsoft Store' macOS)
+          {
+            echo
+            echo 'Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers.'
+            if [ "$RELEASE_LINUX" = true ]; then
+              platforms+=(linux)
+              echo 'Linux x86_64 and aarch64 packages are a tar archive, a .deb and an .rpm, built on Ubuntu 24.04: they need glibc 2.39 or newer and the unixODBC runtime (libodbc.so.2) of the system.'
+            else
+              missing+=(Linux)
+            fi
+            echo 'Every package carries LICENSE and THIRD-PARTY-NOTICES.txt. The corresponding source and licence evidence of each build is the asset whose name ends in -native-licenses.zip beside its package. SHA256SUMS contains the download checksums.'
+            echo
+            echo 'Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures.'
+            if [ "$RELEASE_LINUX" = true ]; then
+              echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package, installing and removing the .deb on Ubuntu 24.04, and installing and removing the .rpm with dnf in a Fedora container.'
+            fi
+            echo "The packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Not included: $(IFS=,; echo "${missing[*]}" | sed 's/,/, /g') packages."
+          } >> target/release-notes.md
           bash scripts/publish-release.sh "$RELEASE_TAG" "$RELEASE_SHA" \
-            target/release-assets target/release-notes.md
+            target/release-assets target/release-notes.md "${platforms[@]}"

@@ -11,7 +11,7 @@ detail lives in [roadmap.md](roadmap.md); user-facing issues are listed in
   release. [RustPy v1.0.0](https://github.com/themuddfamily/rustpy/releases/tag/v1.0.0)
   is published with Windows x64 and ARM64 setup, MSI and portable packages plus checksums.
 - Roadmap: 291 feature items, 287 done (`[x]`), 4 partial (`[~]`), none untouched.
-  Remaining work covers Windows GUI acceptance, the Snap package, NVDA, performance targets
+  Remaining work covers Windows GUI acceptance, a distributable macOS build, NVDA, performance targets
   and recorded corpus/oracle/fuzz runs.
 - Linux is the primary development platform and the best-tested one. Windows 11 (x64) has been
   checked for interpreters, browsers and the web preview. Native x64 and ARM64 installer
@@ -34,7 +34,7 @@ The published-release verification below records the current evidence and remain
 
 | Roadmap item | What is missing |
 |---|---|
-| §8 Cross-platform builds | Snap package and interactive Windows GUI acceptance |
+| §8 Cross-platform builds | Interactive Windows GUI acceptance; a distributable macOS disk image; licence evidence for the AppImage and the Flatpak |
 | §8 Performance targets | Interactive GUI latency is unmeasured; the headless typing-frame gate passes locally (see below) |
 | §8 Accessibility | NVDA (Windows); Linux was checked with Orca |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
@@ -66,7 +66,7 @@ The 83.5 ms figure recorded for 1.0.0 was taken while the shared host was under 
 These are headless frame timings; latency in the interactive GUI has not been measured.
 Packages are unsigned. Interactive Windows GUI, accessibility, embedded-browser
 acceptance and older-version upgrades remain unverified. Linux, macOS and Store installers
-are not published. Corpus, CPython oracle and fuzz gates still need recorded runs with their
+are not published for 1.0.0 or 1.0.1. Corpus, CPython oracle and fuzz gates still need recorded runs with their
 provisioned inputs. Follow [docs/quality.md](docs/quality.md) and [docs/release.md](docs/release.md)
 for subsequent releases.
 
@@ -81,15 +81,38 @@ their causes fixed; what remains open is in the known-issues list. CI also provi
 a WSL distribution, pinned Pyramid and web2py installs and a trusted test CA so the
 terminal-profile, framework and certificate checks run against the real thing.
 `.github/workflows/release.yml` is dispatched by hand: its default builds and tests native
-Windows x64 and ARM64 packages. Linux/macOS builds, publication and Flatpak/Snap packaging
-are opt-in inputs. The Microsoft Store (MSIX) steps stay disabled until the package identity is real.
+Windows x64 and ARM64 packages and the Linux x86_64 and aarch64 packages (`linux`, which can
+be switched off). The Snap (`sandbox_packages`), the macOS disk image (`macos`) and
+publication are opt-in inputs. The Microsoft Store (MSIX)
+steps stay disabled until the package identity is real.
+
+A dry run of the release workflow on 2026-12-12
+([Windows and Linux](https://github.com/themuddfamily/rustpy/actions/runs/48971473511),
+[Snap](https://github.com/themuddfamily/rustpy/actions/runs/48971476247)) passed every job:
+the Linux tar archive, `.deb` and `.rpm` for x86_64 and aarch64 were built with licence
+evidence and checked by `scripts/test-linux-packages.sh` (archive layout, package metadata,
+command-line start from each package, apt install and removal on Ubuntu 24.04, dnf install
+and removal in a Fedora container); the Snap was built for both architectures, installed
+on the runner without the host's unixODBC, started from the command line and removed; and
+both Windows architectures passed their installation acceptance. No Linux GUI was opened
+from a package. No Linux package or Snap has been published yet: the next release
+includes the Linux packages unless it is dispatched with `linux=false`. The Snap is a workflow artifact
+(a Snap Store release needs a store account and the classic-confinement review).
 
 ## Known open issues and limitations
 
-- **macOS**: no installer is published and nothing is signed or notarised yet.
+- **macOS**: no installer is published and nothing is signed or notarised yet. The release
+  workflow's `macos` job fails: the executable links OpenSSL and unixODBC from the build
+  machine's Homebrew (so it would start only where they are installed), Homebrew has no
+  x86_64 copies for the universal build on Apple Silicon, and there is no linkage evidence
+  producer for Mach-O. See the macOS section of [packaging/README.md](packaging/README.md).
+- **AppImage and Flatpak**: neither can pass the licence gate yet. The AppImage embeds the
+  AppImage runtime, which needs reviewed source and licence evidence; the Flatpak links
+  against the GNOME SDK's toolchain, for which there is no evidence producer.
 - **Windows on Arm**: native CLI and installer checks passed on a hosted ARM64 runner;
   interactive GUI acceptance remains outstanding.
-- **Snap**: the Snap package is defined but has not been built (needs snapd).
+- **Snap**: built and install-tested on hosted runners (x86_64 and aarch64, command line
+  only); not published to the Snap Store.
 - **Microsoft Store**: the MSIX package is sideload-tested; a Store submission needs a Partner
   Center identity.
 - **Frameworks**: Pyramid, web2py, Mako and Chameleon are covered by automated tests only;

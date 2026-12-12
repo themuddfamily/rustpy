@@ -15,7 +15,7 @@ EVIDENCE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(EVIDENCE)
 
 
-def elf(code=b'\xc3', debug=b'producer debug paths'):
+def elf(code=b'\xc3', debug=b'producer debug paths', entry_size=0):
     names = b'\0.text\0.debug_info\0.shstrtab\0'
     body = code + debug + names
     section_offset = (64 + len(body) + 7) & ~7
@@ -23,7 +23,7 @@ def elf(code=b'\xc3', debug=b'producer debug paths'):
     header = struct.pack('<HHIQQQIHHHHHH', 3, 62, 1, 0x401000, 0, section_offset, 0,
                          64, 0, 0, 64, 4, 3)
     sections = [(0,) * 10,
-                (1, 1, 6, 0x401000, 64, len(code), 0, 0, 1, 0),
+                (1, 1, 6, 0x401000, 64, len(code), 0, 0, 1, entry_size),
                 (7, 1, 0, 0, 64 + len(code), len(debug), 0, 0, 1, 0),
                 (19, 3, 0, 0, 64 + len(code) + len(debug), len(names), 0, 0, 1, 0)]
     return ident + header + body + b'\0' * (section_offset - 64 - len(body)) + b''.join(
@@ -42,6 +42,9 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         linked.write_bytes(elf())
         packaged.write_bytes(elf(debug=b''))
         self.assertNotEqual(EVIDENCE.digest(linked), EVIDENCE.digest(packaged))
+        self.assertEqual(EVIDENCE.allocated_sections(linked), EVIDENCE.allocated_sections(packaged))
+        # strip rewrites the entry size that lld leaves at 0 for pointer arrays.
+        packaged.write_bytes(elf(debug=b'', entry_size=8))
         self.assertEqual(EVIDENCE.allocated_sections(linked), EVIDENCE.allocated_sections(packaged))
         packaged.write_bytes(elf(code=b'\x90', debug=b''))
         self.assertNotEqual(EVIDENCE.allocated_sections(linked), EVIDENCE.allocated_sections(packaged))
@@ -95,6 +98,9 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         self.assertEqual(EVIDENCE.link_inputs(text), [Path('/build/deps/libring-123.rlib'), Path('/usr/lib/libc.so.6')])
         self.assertIn(self.root / 'unknown/native.a',
                       EVIDENCE.link_inputs('/usr/lib/crti.o\nunknown/native.a\n', self.root))
+        # GNU ld prints its linker script in the map: section patterns are not inputs.
+        script = ' *crtbegin.o(.ctors)\n *crtbegin?.o(.ctors)\n *(EXCLUDE_FILE(*crtend?.o *crtend.o) .ctors)\nLOAD /usr/lib/crtn.o\n'
+        self.assertEqual(EVIDENCE.link_inputs(script, self.root), [Path('/usr/lib/crtn.o')])
         with self.assertRaisesRegex(ValueError, 'no object'):
             EVIDENCE.link_inputs('no recorded inputs\n')
 
@@ -119,12 +125,34 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         self.assertEqual(EVIDENCE.crate_owner(archive, packages)['version'], '2.0.0')
 
     def test_bundled_libraries_require_separate_runtime_evidence(self):
-        binary = self.root / 'rustpy'
+        runtime = self.root / 'runtime'
+        host = self.root / 'host'
+        (runtime / 'usr/lib').mkdir(parents=True)
+        (host / 'usr/lib').mkdir(parents=True)
+        binary = runtime / 'rustpy'
         binary.write_bytes(elf())
-        EVIDENCE.validate_runtime(self.root, binary)
-        (self.root / 'libextra.so.1').write_bytes(b'library')
+        (runtime / 'notes.txt').write_text('not native')
+        self.assertEqual(EVIDENCE.bundled_libraries(runtime, binary, host), {})
+        library = runtime / 'usr/lib/libextra.so.1'
+        library.write_bytes(elf(code=b'\x90'))
+        # Not installed on the build host, then installed with different bytes.
         with self.assertRaisesRegex(ValueError, 'own evidence'):
-            EVIDENCE.validate_runtime(self.root, binary)
+            EVIDENCE.bundled_libraries(runtime, binary, host)
+        (host / 'usr/lib/libextra.so.1').write_bytes(elf(code=b'\xcc'))
+        with self.assertRaisesRegex(ValueError, 'own evidence'):
+            EVIDENCE.bundled_libraries(runtime, binary, host)
+        (host / 'usr/lib/libextra.so.1').write_bytes(library.read_bytes())
+        copyright_file = self.root / 'copyright'
+        with self.assertRaisesRegex(ValueError, 'Unreviewed bundled library'):
+            EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libextra1', 'extra', '1.0-1', copyright_file))
+        found = EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libodbc2', 'unixodbc', '2.3.12-1', copyright_file))
+        self.assertEqual(found, {('unixodbc', '2.3.12-1'): {
+            'copyright': {copyright_file}, 'files': {'usr/lib/libextra.so.1': EVIDENCE.digest(library)}}})
+        # A non-ELF file with a library name is never accepted as a copy.
+        (runtime / 'usr/lib/libfake.so').write_bytes(b'text')
+        (host / 'usr/lib/libfake.so').write_bytes(b'text')
+        with self.assertRaisesRegex(ValueError, 'own evidence'):
+            EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libodbc2', 'unixodbc', '2.3.12-1', copyright_file))
 
     def test_native_crate_source_authentication_uses_the_lock_checksum(self):
         cargo = self.root / 'cargo'

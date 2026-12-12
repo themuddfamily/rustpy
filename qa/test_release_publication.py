@@ -53,13 +53,23 @@ class ReleasePublicationTests(unittest.TestCase):
         self.revision = 'a' * 40
         self.prepare_assets()
 
-    def prepare_assets(self):
+    def prepare_assets(self, platforms=()):
         version = self.tag[1:]
+        self.platforms = list(platforms)
         self.names = [
             f'rustpy-{version}-windows-{arch}-{kind}'
             for arch in ('x86_64', 'arm64')
             for kind in ('portable.zip', 'setup.exe', 'native-licenses.zip')
         ] + [f'rustpy-{version}-windows-{arch}.msi' for arch in ('x64', 'arm64')]
+        package_version = version.replace('-', '~')
+        if 'linux' in platforms:
+            for arch, deb_arch in (('x86_64', 'amd64'), ('aarch64', 'arm64')):
+                for package in (f'rustpy-{version}-linux-{arch}.tar.gz', f'rustpy_{package_version}-1_{deb_arch}.deb',
+                                f'rustpy-{package_version}-1.{arch}.rpm'):
+                    stem = package.removesuffix('.tar.gz').removesuffix('.deb').removesuffix('.rpm')
+                    self.names += [package, stem + '-native-licenses.zip']
+        if 'macos' in platforms:
+            self.names += [f'RustPy-{version}-universal.dmg', f'RustPy-{version}-universal-native-licenses.zip']
         entries = []
         for name in self.names:
             contents = name.encode()
@@ -77,7 +87,7 @@ class ReleasePublicationTests(unittest.TestCase):
         )
         result = subprocess.run(
             ['bash', str(ROOT / 'scripts/publish-release.sh'), self.tag,
-             self.revision, str(self.assets), str(self.notes)],
+             self.revision, str(self.assets), str(self.notes), *self.platforms],
             env=environment, capture_output=True, text=True,
         )
         calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -177,6 +187,38 @@ class ReleasePublicationTests(unittest.TestCase):
         path.write_text('\n'.join(path.read_text().splitlines()[:-1]) + '\n')
         result, calls = self.invoke()
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+    def test_named_platforms_are_required_and_published_with_windows(self):
+        for tag in ('v1.0.0', 'v1.0.0-eap.1'):
+            for platforms in (['linux'], ['macos'], ['linux', 'macos']):
+                with self.subTest(tag=tag, platforms=platforms):
+                    self.log.unlink(missing_ok=True)
+                    for path in self.assets.iterdir():
+                        path.unlink()
+                    self.tag = tag
+                    self.prepare_assets(platforms)
+                    result, calls = self.invoke()
+                    self.assert_successful_upload_then_publication(result, calls)
+
+    def test_platform_assets_are_refused_unless_the_platform_is_named(self):
+        self.prepare_assets(['linux'])
+        self.platforms = []
+        result, calls = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+    def test_named_platform_without_its_assets_prevents_remote_calls(self):
+        self.platforms = ['macos']
+        result, calls = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('RustPy-1.0.0-universal.dmg', result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_unknown_platform_is_refused(self):
+        self.platforms = ['solaris']
+        result, calls = self.invoke()
+        self.assertEqual(result.returncode, 2)
         self.assertEqual(calls, [])
 
     def test_eap_release_is_not_promoted_to_latest_stable(self):

@@ -12,6 +12,13 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ## [Unreleased]
 
+### Added
+
+- **Linux packages:** releases now come with a tar archive, a `.deb` and an `.rpm` for
+  x86_64 and aarch64. They are built on Ubuntu 24.04, so they need glibc 2.39 or newer, and
+  they use the unixODBC runtime of the system (`libodbc2` on Debian and Ubuntu, `unixODBC`
+  on Fedora), which the `.deb` and the `.rpm` install as a dependency.
+
 ### Changed
 
 - **Terminal:** the tool window has one compact header row: the title, a rounded chip per

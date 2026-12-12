@@ -128,6 +128,53 @@ of `crates/rustpy/Cargo.toml` defines the package:
 - `Recommends: python3, libxkbcommon-x11-0, libegl1 | libgl1`;
 - section `devel`, maintainer `RustPy maintainers <contact@adammudd.co.uk>`.
 
+### Release builds and licence evidence
+
+Every package must pass the licence gate (see [Bundled resource notices](#bundled-resource-notices)),
+which needs a linkage manifest for the exact executable in the package. For release
+packages, build the executable with
+
+```sh
+scripts/build-linux-release.sh [x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu]
+```
+
+on Ubuntu, then run `build-tar.sh`, `build-deb.sh` and `build-rpm.sh` with `--no-build`
+(`RUSTPY_NO_BUILD=1` for `build-tar.sh`) and the same target. The script links through
+`scripts/record-native-link.py` and keeps the linker map, trace and link record in
+`<target dir>/linux-evidence/<target>`. Each recipe then calls
+`scripts/prepare-linux-native-evidence.py` for the binary it staged
+(`packaging/linux/native-evidence.sh`): it attributes every linked object to the Rust
+toolchain, a locked crate or an Ubuntu package, downloads the exact Ubuntu source packages
+of the glibc and GCC start-up code from Launchpad and the Rust source component, and
+writes the manifest. An executable built with plain `cargo build` has no link evidence, so
+the recipes stop at the licence gate unless you export a reviewed
+`RUSTPY_NATIVE_RUNTIME_MANIFEST` yourself.
+
+The notices carry the Ubuntu copyright files of that start-up code
+(`packaging/NOTICE-linux-system-runtime.txt`) and of the libraries the Snap carries
+(`packaging/NOTICE-snap-bundled-libraries.txt`). Regenerate them on the release build
+system when its glibc, GCC or unixODBC packages change their copyright files:
+
+```sh
+python3 scripts/prepare-linux-native-evidence.py --system-notice packaging/NOTICE-linux-system-runtime.txt
+python3 scripts/prepare-linux-native-evidence.py --package-notice packaging/NOTICE-snap-bundled-libraries.txt \
+    --package libodbc2 --package libltdl7
+python3 packaging/update-notices.py
+```
+
+`scripts/test-linux-packages.sh <directory>` checks a build's tar archive, `.deb` and `.rpm`:
+layout, metadata and command-line start from each, installing and removing the `.deb` with
+apt, and, with `RUSTPY_RPM_TEST_IMAGE`, installing the `.rpm` with dnf in a container. It
+installs system-wide, so it is for disposable machines such as CI runners only.
+
+The Snap recipe does the same inside snapcraft: it links with a library search path for the
+unixODBC library it stages, and the evidence producer accepts that library (and libltdl)
+as byte-identical copies of the build host's Ubuntu package files, with their exact source
+packages. The AppImage and the Flatpak cannot pass the gate yet: the AppImage embeds the
+AppImage runtime, a separate static executable that needs its own reviewed source and
+licence evidence, and the Flatpak links against the GNOME SDK's toolchain, for which there
+is no evidence producer.
+
 ### Install for the current user from a checkout
 
 ```sh
@@ -352,6 +399,18 @@ set, as on GitHub Actions). Otherwise it comes from `hdiutil create -format UDZO
 `Applications` symlink. With `NOTARY_PROFILE` (a profile saved by
 `xcrun notarytool store-credentials`), the disk image is also notarized and stapled.
 
+The disk image is not distributable yet, and the release workflow's `macos` job does not
+pass:
+
+- The executable links OpenSSL (through libgit2 and libssh2) and unixODBC as shared
+  libraries of the build machine's Homebrew, so it starts only where the same Homebrew
+  packages are installed. A distributable build has to link them statically or carry them
+  in the bundle, with their licence evidence.
+- `--universal` cross-builds the x86_64 half on Apple Silicon, where Homebrew provides
+  those libraries for arm64 only; the build stops in `openssl-sys`.
+- There is no linkage evidence producer for Mach-O executables, so the licence gate has no
+  manifest for the bundle.
+
 The app itself has two macOS limitations:
 
 - Apps started from Finder or the Dock inherit launchd's minimal `PATH`, so a Homebrew Python
@@ -387,9 +446,11 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
    `cargo test --workspace` and the headless smoke test (`scripts/smoke.sh`).
 2. Dispatch `.github/workflows/release.yml` by hand (`workflow_dispatch`) with
    `publish=false` for a dry run. By default it builds Windows x64 and ARM64 portable ZIPs,
-   setup executables and MSI installers on native runners. Linux/macOS packaging requires
-   `other_platforms=true` (default `false`); those assets are not published. Flatpak/Snap
-   builds require `sandbox_packages`; Microsoft Store jobs stay disabled.
+   setup executables and MSI installers on native runners, and the Linux tar archives,
+   `.deb` and `.rpm` packages (`linux`, on by default), which are published with the release
+   when their jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow artifact;
+   `macos=true` attempts the macOS disk image, which is not distributable yet. The
+   AppImage, Flatpak and Microsoft Store jobs stay disabled.
 3. `scripts/build-windows-release.ps1` builds with the static CRT and records the compiler,
    SDK, final LINK invocation, map and library trace. The native evidence producer verifies
    the actual executable, retains matching Rust/native crate sources and Microsoft vendor
@@ -401,19 +462,20 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
    uninstall with settings preserved. Review the retained acceptance report and installer logs.
    GUI, interactive installer, earlier-version upgrades, accessibility, browser integration
    and signing are separate checks; successful silent acceptance does not establish them.
-5. Inspect the actual six dry-run packages and complete the remaining evidence, installation
+5. Inspect the actual dry-run packages and complete the remaining evidence, installation
    and signing checks in the full checklist before dispatching with `publish=true`. Record
    unsigned packages and unperformed checks in the release notes. For other distributions,
    inspect `.deb` files with `dpkg-deb --info` and `--contents`, and mount the macOS `.dmg`
    and run `spctl -a -vv RustPy.app`.
 6. Publication waits for both Windows jobs, including their installation checks, using the
    workspace version and exact workflow revision. `scripts/publish-release.sh` verifies that
-   `SHA256SUMS` covers exactly the six expected Windows packages and checks their hashes.
-   It creates a draft or resumes
+   `SHA256SUMS` covers exactly the expected packages and licence evidence bundles and
+   checks their hashes. It creates a draft or resumes
    an existing unpublished draft, updates its target and notes, uploads packages and
    checksums, then publishes. Existing tags and published releases are refused; failures
-   may leave a draft for inspection. Linux and macOS assets are not included, and their
-   jobs do not gate Windows publication.
+   may leave a draft for inspection. The Linux packages are included when both Linux jobs
+   passed; a failed or unrequested Linux job leaves them out, which the release notes
+   state, and does not gate Windows publication.
 
 ## Bundled resource notices
 

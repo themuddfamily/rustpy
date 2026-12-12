@@ -123,6 +123,8 @@ rm -f -- "$RPM"
 mkdir -p packaging/generated/runtime-empty
 # Corresponding source and licence evidence for this exact binary, published beside the
 # package (THIRD-PARTY-NOTICES.txt names it) rather than installed with it.
+source packaging/linux/native-evidence.sh
+linux_native_manifest "$TARGET_DIR" "$TARGET" "$STAGE_BIN_DIR/rustpy" "$STAGE_BIN_DIR" rpm
 python3 packaging/stage-native-licenses.py --binary "$STAGE_BIN_DIR/rustpy" --runtime-root packaging/generated/runtime-empty --output "${RPM%.rpm}-native-licenses.zip"
 cargo generate-rpm "${ARGS[@]}"
 [[ -f $RPM ]] || die "cargo generate-rpm did not write $RPM"
