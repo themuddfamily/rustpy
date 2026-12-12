@@ -129,6 +129,30 @@ class LicensePackagingTests(unittest.TestCase):
         self.assertIn('--locked --no-build --no-strip', deb)
         self.assertIn('CARGO_TARGET_DIR="$STAGE" cargo deb', deb)
 
+    def test_linux_recipes_bind_the_manifest_to_the_staged_binary(self):
+        for recipe, binary in [('packaging/linux/build-tar.sh', '"$stage/rustpy"'),
+                               ('packaging/linux/build-deb.sh', '"$STAGE_BIN_DIR/rustpy"'),
+                               ('packaging/linux/build-rpm.sh', '"$STAGE_BIN_DIR/rustpy"'),
+                               ('packaging/linux/snap/snapcraft.yaml', '"$CRAFT_PRIME/bin/rustpy"')]:
+            source = (ROOT / recipe).read_text()
+            with self.subTest(recipe=recipe):
+                manifest = source.index('linux_native_manifest ')
+                self.assertIn(binary, source[manifest:source.index('\n', manifest)])
+                # After the strip that fixes the packaged bytes, before the gate that reads the manifest.
+                self.assertLess(source.index('--strip-'), manifest)
+                self.assertLess(manifest, source.index('stage-native-licenses.py --binary'))
+        helper = (ROOT / 'packaging/linux/native-evidence.sh').read_text()
+        self.assertIn('[[ -z ${RUSTPY_NATIVE_RUNTIME_MANIFEST:-} ]] || return 0', helper)
+        self.assertIn('scripts/prepare-linux-native-evidence.py', helper)
+        # Release executables are linked through the recorder, in CI and inside snapcraft.
+        build = (ROOT / 'scripts/build-linux-release.sh').read_text()
+        self.assertIn('scripts/record-native-link.py', build)
+        self.assertIn('-Wl,--trace', build)
+        self.assertIn('scripts/build-linux-release.sh', (ROOT / 'packaging/linux/snap/snapcraft.yaml').read_text())
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        self.assertIn("run: scripts/build-linux-release.sh '${{ matrix.target }}'", workflow)
+        self.assertNotIn('cargo build --locked --release -p rustpy --target ${{ matrix.target }}', workflow)
+
     def test_installers_carry_notices_but_not_the_evidence_bundle(self):
         for recipe in ['packaging/windows/rustpy.iss', 'packaging/windows/rustpy.wxs', 'crates/rustpy/Cargo.toml',
                        'packaging/windows/build.ps1', 'packaging/linux/build-tar.sh']:

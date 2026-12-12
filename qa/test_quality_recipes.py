@@ -96,7 +96,7 @@ class QualityRecipes(unittest.TestCase):
         self.assertNotIn('\n  push:', trigger)
         self.assertNotIn('\n  pull_request:', trigger)
         self.assertIn('  workflow_dispatch:\n    inputs:\n', trigger)
-        for name in ('publish', 'sandbox_packages'):
+        for name in ('publish', 'sandbox_packages', 'linux', 'macos'):
             option = []
             for line in trigger.split(f'      {name}:\n', 1)[1].splitlines():
                 if line and not line.startswith('        '):
@@ -119,6 +119,10 @@ class QualityRecipes(unittest.TestCase):
             jobs['publish'])
         self.assertIn('    permissions:\n      contents: write', '\n'.join(jobs['publish']))
         self.assertIn('    if: ${{ inputs.sandbox_packages }}', jobs['sandbox-packages'])
+        self.assertIn('    if: ${{ inputs.linux }}', jobs['linux'])
+        self.assertIn('    if: ${{ inputs.macos }}', jobs['macos'])
+        # Only a platform whose job passed joins the release; the gate stays on the Windows packages.
+        self.assertIn("      RELEASE_LINUX: ${{ needs.linux.result == 'success' }}", jobs['publish'])
         for name, lines in jobs.items():
             if name != 'publish':
                 self.assertNotIn('contents: write', '\n'.join(lines))
