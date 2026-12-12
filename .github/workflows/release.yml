@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       sandbox_packages:
-        description: Build Flatpak and Snap packages (needs preprovisioned runners)
+        description: Build and test the Snap package (retained as an artifact, not published)
         type: boolean
         default: false
       other_platforms:
@@ -447,15 +447,51 @@ jobs:
       - run: cd target/macos && shasum -a 256 *.dmg > SHA256SUMS
   sandbox-packages:
     if: ${{ inputs.sandbox_packages }}
+    timeout-minutes: 150
     strategy:
+      fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      # flatpak-builder, snapcraft and the pinned SDK/runtime must be preprovisioned.
-      - run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle
-      - run: packaging/linux/build-snap.sh
+      - uses: dtolnay/rust-toolchain@stable
+      # The Flatpak links against the GNOME SDK's toolchain, for which there is no linkage
+      # evidence producer yet (the Linux one reads Ubuntu package metadata): it stays
+      # disabled until one exists. It also needs flatpak-builder and the pinned SDK.
+      - name: Flatpak bundle
+        if: ${{ false }}
+        run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle
+      - name: snapcraft
+        run: sudo snap install snapcraft --classic
+      # Destructive mode builds on the runner itself, an Ubuntu 24.04 host like the core24
+      # base, and installs the build packages: it runs as root with the runner's toolchain.
+      - name: Snap package
+        run: sudo env "PATH=$PATH" "HOME=$HOME" CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" packaging/linux/build-snap.sh --destructive-mode
+      # Without the host's unixODBC the executable starts only with the library the snap carries.
+      - name: Snap acceptance
+        run: |
+          set -euo pipefail
+          version="$(awk -F'"' '/^\[/ { s = $0 } s == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
+          sudo apt-get remove -y libodbc2
+          if ldconfig -p | grep -q 'libodbc\.so\.2'; then echo 'the host still provides unixODBC' >&2; exit 1; fi
+          sudo snap install --classic --dangerous target/snap/rustpy_*.snap
+          text="$(RUSTPY_CONFIG_DIR="$RUNNER_TEMP/snap-config" timeout 60 /snap/bin/rustpy --version)"
+          [ "$text" = "RustPy $version" ] || { echo "unexpected version output: $text" >&2; exit 1; }
+          RUSTPY_CONFIG_DIR="$RUNNER_TEMP/snap-config" timeout 60 /snap/bin/rustpy --help | grep -q rustpy
+          sudo snap remove rustpy
+          [ ! -e /snap/bin/rustpy ]
+          (cd target/snap && sha256sum rustpy_* > SHA256SUMS && cat SHA256SUMS)
+      - name: Retain the candidate Snap and its licence evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-snap-${{ runner.arch }}
+          path: |
+            target/snap/*.snap
+            target/snap/*-native-licenses.zip
+            target/snap/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
   publish:
     # `package` runs after a skipped `build-binary` when the binary is reused; without an
     # explicit status check a skipped ancestor would skip this job too.

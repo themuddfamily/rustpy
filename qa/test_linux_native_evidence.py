@@ -122,12 +122,34 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         self.assertEqual(EVIDENCE.crate_owner(archive, packages)['version'], '2.0.0')
 
     def test_bundled_libraries_require_separate_runtime_evidence(self):
-        binary = self.root / 'rustpy'
+        runtime = self.root / 'runtime'
+        host = self.root / 'host'
+        (runtime / 'usr/lib').mkdir(parents=True)
+        (host / 'usr/lib').mkdir(parents=True)
+        binary = runtime / 'rustpy'
         binary.write_bytes(elf())
-        EVIDENCE.validate_runtime(self.root, binary)
-        (self.root / 'libextra.so.1').write_bytes(b'library')
+        (runtime / 'notes.txt').write_text('not native')
+        self.assertEqual(EVIDENCE.bundled_libraries(runtime, binary, host), {})
+        library = runtime / 'usr/lib/libextra.so.1'
+        library.write_bytes(elf(code=b'\x90'))
+        # Not installed on the build host, then installed with different bytes.
         with self.assertRaisesRegex(ValueError, 'own evidence'):
-            EVIDENCE.validate_runtime(self.root, binary)
+            EVIDENCE.bundled_libraries(runtime, binary, host)
+        (host / 'usr/lib/libextra.so.1').write_bytes(elf(code=b'\xcc'))
+        with self.assertRaisesRegex(ValueError, 'own evidence'):
+            EVIDENCE.bundled_libraries(runtime, binary, host)
+        (host / 'usr/lib/libextra.so.1').write_bytes(library.read_bytes())
+        copyright_file = self.root / 'copyright'
+        with self.assertRaisesRegex(ValueError, 'Unreviewed bundled library'):
+            EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libextra1', 'extra', '1.0-1', copyright_file))
+        found = EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libodbc2', 'unixodbc', '2.3.12-1', copyright_file))
+        self.assertEqual(found, {('unixodbc', '2.3.12-1'): {
+            'copyright': {copyright_file}, 'files': {'usr/lib/libextra.so.1': EVIDENCE.digest(library)}}})
+        # A non-ELF file with a library name is never accepted as a copy.
+        (runtime / 'usr/lib/libfake.so').write_bytes(b'text')
+        (host / 'usr/lib/libfake.so').write_bytes(b'text')
+        with self.assertRaisesRegex(ValueError, 'own evidence'):
+            EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libodbc2', 'unixodbc', '2.3.12-1', copyright_file))
 
     def test_native_crate_source_authentication_uses_the_lock_checksum(self):
         cargo = self.root / 'cargo'

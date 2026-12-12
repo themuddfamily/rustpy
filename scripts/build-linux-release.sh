@@ -13,7 +13,8 @@
 # packaging/linux/native-evidence.sh.
 #
 # Environment: CARGO_TARGET_DIR is honoured; RUSTPY_RELEASE_FEATURES replaces the default
-# feature list (native-web-preview).
+# feature list (native-web-preview); RUSTPY_RELEASE_LINK_ARGS adds linker arguments,
+# separated by spaces (the Snap sets a library search path for the libraries it carries).
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,8 +42,10 @@ LAUNCHER
 chmod 755 "$launcher"
 
 features="${RUSTPY_RELEASE_FEATURES-native-web-preview}"
+link_args=()
+for argument in ${RUSTPY_RELEASE_LINK_ARGS:-}; do link_args+=(-C "link-arg=$argument"); done
 cargo rustc --locked --release -p rustpy --bin rustpy --target "$target" ${features:+--features "$features"} -- \
-  -C "linker=$launcher" -C "link-arg=-Wl,-Map=$map" -C link-arg=-Wl,--trace
+  -C "linker=$launcher" -C "link-arg=-Wl,-Map=$map" -C link-arg=-Wl,--trace ${link_args[@]+"${link_args[@]}"}
 
 binary="$base/$target/release/rustpy"
 [[ -x $binary && -f $proof/link-record.json ]] || { echo 'build-linux-release: the link left no executable or link record' >&2; exit 1; }

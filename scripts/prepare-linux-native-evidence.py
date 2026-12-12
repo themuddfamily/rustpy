@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare binary-bound evidence for an Ubuntu Linux archive without bundled libraries.
+"""Prepare binary-bound evidence for a Linux package built on Ubuntu.
+
+Shared libraries shipped beside the executable (the Snap's unixODBC) are accepted only
+as byte-identical copies of files of reviewed Ubuntu packages installed on the build
+host; their exact Ubuntu source packages are retained like the static components'.
 
 The caller retains the original linked executable, linker map and --trace output,
 then records their SHA256 values and the full rustc commit in --link-record JSON:
@@ -29,6 +33,8 @@ INPUT = re.compile(r'''/[^\s():"']+\.(?:rlib|a|o|so(?:\.[0-9]+)*)(?=[\s():"']|$)
 RELATIVE_INPUT = re.compile(r'''(?<![A-Za-z0-9_./+-])(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+\.(?:rlib|a|o|so(?:\.[0-9]+)*)(?=[\s():"']|$)''')
 RETAINED_NATIVE = {'libgit2-sys', 'libssh2-sys', 'libz-sys', 'libsqlite3-sys', 'openssl-src'}
 AUDITED_NATIVE = RETAINED_NATIVE | {'ring', 'blake3'}
+# Ubuntu source packages whose shared libraries a package may carry.
+BUNDLED_REVIEWED = {'unixodbc', 'libtool'}
 LAUNCHPAD = 'https://api.launchpad.net/1.0/ubuntu/+archive/primary'
 
 
@@ -435,16 +441,67 @@ def cargo_component(package, output, cargo_home, repo=ROOT):
                      'and rebuild/relink RustPy. Preserve the package native build features and target ABI.\n')
 
 
-def validate_runtime(runtime, binary):
-    for path in runtime.rglob('*'):
+def package_owner(path):
+    """The installed Ubuntu package that owns a file: binary package, source, version, copyright."""
+    line = command(['dpkg-query', '-S', str(path)]).splitlines()[0]
+    binary_package = line.split(': ', 1)[0]
+    source, version = command(['dpkg-query', '-W', '-f=${source:Package}\t${source:Version}', binary_package]).split('\t')
+    copyright_file = Path('/usr/share/doc') / binary_package.split(':')[0] / 'copyright'
+    if not copyright_file.is_file():
+        raise ValueError(f'No installed package copyright file: {binary_package}')
+    return binary_package, source, version, copyright_file
+
+
+def bundled_libraries(runtime, binary, host_root=Path('/'), owner=package_owner):
+    """Attribute every native file shipped beside the executable to its Ubuntu package.
+
+    Each must be the same bytes as the file at the same path on the build host, so that
+    the installed package's metadata and exact source describe what is shipped.
+    """
+    found = {}
+    for path in sorted(runtime.rglob('*')):
         if not path.is_file() or path.resolve() == binary:
             continue
         with path.open('rb') as stream:
             header = stream.read(4)
         mach = {b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe',
                 b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf', b'\xbe\xba\xfe\xca', b'\xbf\xba\xfe\xca'}
-        if header == b'\x7fELF' or header[:2] == b'MZ' or header in mach or re.search(r'(\.so(?:\.|$)|\.dll$|\.dylib$)', path.name, re.I):
-            raise ValueError(f'Bundled runtime library needs its own evidence; this producer handles unbundled archives: {path.name}')
+        if not (header == b'\x7fELF' or header[:2] == b'MZ' or header in mach
+                or re.search(r'(\.so(?:\.|$)|\.dll$|\.dylib$)', path.name, re.I)):
+            continue
+        relative = path.relative_to(runtime).as_posix()
+        installed = host_root / relative
+        if header != b'\x7fELF' or not installed.is_file() or digest(installed) != digest(path):
+            raise ValueError(f'Bundled runtime library needs its own evidence; it is not a copy of an installed Ubuntu package file: {relative}')
+        binary_package, source, version, copyright_file = owner(installed.parent.resolve() / installed.name)
+        if source not in BUNDLED_REVIEWED:
+            raise ValueError(f'Unreviewed bundled library: {relative} ({binary_package}, source {source})')
+        entry = found.setdefault((source, version), {'copyright': set(), 'files': {}})
+        entry['copyright'].add(copyright_file)
+        entry['files'][relative] = digest(path)
+    return found
+
+
+def package_notice(packages):
+    """Render the notice of bundled Ubuntu libraries from their installed copyright files."""
+    rendered = ['Shared libraries carried by the Snap package\n\n'
+                'The RustPy Snap carries the unixODBC driver manager library (and the libltdl library\n'
+                'it loads drivers with) as unmodified files of the Ubuntu packages named below, so that\n'
+                'the mandatory database backend starts on systems without unixODBC. They stay separate\n'
+                'shared libraries that can be replaced. The Ubuntu copyright files of those packages\n'
+                'follow; their exact Ubuntu source packages, with build and replacement instructions,\n'
+                "are part of the Snap build's native licence evidence, published next to the package\n"
+                '(see the start of this file). Generated by scripts/prepare-linux-native-evidence.py\n'
+                '--package-notice on Ubuntu 24.04.\n']
+    for package in packages:
+        if not re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', package):
+            raise ValueError(f'Invalid package name: {package}')
+        copyright_file = Path('/usr/share/doc') / package / 'copyright'
+        if not copyright_file.is_file():
+            raise ValueError(f'No installed package copyright file: {package}')
+        text = copyright_file.read_text(encoding='utf-8')
+        rendered.append('\nPackage: ' + package + '\n' + '-' * 72 + '\n' + text + ('' if text.endswith('\n') else '\n'))
+    return ''.join(rendered)
 
 
 def system_notice():
@@ -475,6 +532,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--system-notice', type=Path, metavar='OUT',
                         help='Write the glibc/GCC notice from the installed packages and exit')
+    parser.add_argument('--package-notice', type=Path, metavar='OUT',
+                        help='Write the notice of the bundled libraries of the installed --package arguments and exit')
+    parser.add_argument('--package', action='append', default=[])
     parser.add_argument('--binary', type=Path)
     parser.add_argument('--linked-binary', type=Path)
     parser.add_argument('--link-map', type=Path)
@@ -490,6 +550,14 @@ def main():
         try:
             args.system_notice.write_text(system_notice(), encoding='utf-8', newline='\n')
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            parser.exit(1, f'Linux native evidence: {error}\n')
+        return
+    if args.package_notice:
+        try:
+            if not args.package:
+                raise ValueError('--package-notice needs at least one --package')
+            args.package_notice.write_text(package_notice(args.package), encoding='utf-8', newline='\n')
+        except (OSError, ValueError) as error:
             parser.exit(1, f'Linux native evidence: {error}\n')
         return
     required = ('binary', 'linked_binary', 'link_map', 'link_trace', 'link_record', 'runtime_root', 'output')
@@ -511,7 +579,7 @@ def main():
         rust = dict(line.split(': ', 1) for line in command(['rustc', '-vV']).splitlines() if ': ' in line)
         record = json.loads(args.link_record.read_text())
         validate_link_record(record, args.linked_binary, binary, args.link_map, args.link_trace, rust['commit-hash'])
-        validate_runtime(runtime, binary)
+        bundled = bundled_libraries(runtime, binary)
         packages = cargo_packages(args.repo)
         paths = sorted(set(link_inputs(args.link_map.read_text(), args.repo)) |
                        set(link_inputs(args.link_trace.read_text(), args.repo)))
@@ -539,7 +607,21 @@ def main():
         for (name, _), package in sorted(native.items()):
             if name not in RETAINED_NATIVE:
                 components.append(cargo_component(package, output, cargo_home, args.repo))
-        manifest = {'binary_sha256': digest(binary), 'system_static_components': components, 'components': [],
+        libraries = []
+        for (source, version), evidence in sorted(bundled.items()):
+            archives = ubuntu_source(source, version, output, downloads)
+            licenses = copy_licenses(evidence['copyright'], output / 'licenses' / source)
+            libraries.append({**component(output, source, version, archives, licenses,
+                                          'These exact Ubuntu source files include the upstream source and Debian/Ubuntu patches.\n'
+                                          'Verify the .dsc SHA256 inventory, extract with dpkg-source -x FILE.dsc, install the\n'
+                                          'Build-Depends declared in debian/control, then use dpkg-buildpackage -b -uc -us.\n',
+                                          'The library is a separate shared object inside the package. Rebuild the exact source\n'
+                                          'package with your modifications for the same architecture, then replace the files\n'
+                                          'listed for this component: unpack the package (unsquashfs for a Snap), copy the\n'
+                                          'rebuilt library over the original, and run RustPy from the unpacked tree (for a\n'
+                                          'Snap: snap try). RustPy loads the library by its soname and needs no relinking.\n'),
+                              'files': evidence['files']})
+        manifest = {'binary_sha256': digest(binary), 'system_static_components': components, 'components': libraries,
                     'producer': 'prepare-linux-native-evidence.py', 'link_record': record,
                     'host_dynamic_dependencies_not_bundled': dynamic,
                     'authenticated_native_crates_retained_by_collector': sorted(name for name, _ in native if name in RETAINED_NATIVE)}
