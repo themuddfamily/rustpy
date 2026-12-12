@@ -46,6 +46,9 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 - **Project (Windows):** saving settings could, in the instant the settings file was being
   replaced, be mistaken for a change outside the configuration directory, which rescanned
   the project and could queue the settings files for upload to deployment servers.
+- **Security:** updated `serde_json` to 1.0.157, which fixes three advisories in its JSON
+  parsing (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659), and replaced the
+  yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17 releases.
 
 ## [1.0.1] - 2026-11-27
 

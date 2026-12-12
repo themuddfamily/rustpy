@@ -1,7 +1,7 @@
 {
   "format": 1,
   "input_sha256": {
-    "Cargo.lock": "bf42c42193aa92d5e88ded346230314dc89b6066b7e450c73bab136ca9f8b974",
+    "Cargo.lock": "77c65f5b7c77b7309999939d577a3715ff5c1c7cfdb1605edc7c4449367666f1",
     "packaging/cargo-license-overrides.json": "8470a6b4ea9444a9c6a4c50e1e51cc597ea71ba9c1b65ff87e5ba5194777112a",
     "packaging/cargo-license-overrides/AccessKit--accesskit-1bbcf100942b/AUTHORS": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
     "packaging/cargo-license-overrides/AccessKit--accesskit-1bbcf100942b/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
@@ -75,8 +75,8 @@
     "packaging/cargo-license-overrides/wravery--webview2-rs-edc2caf88617/LICENSE": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
     "packaging/cargo-license-overrides/zrzka--anes-rs-378ac7461eca/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "packaging/cargo-license-overrides/zrzka--anes-rs-378ac7461eca/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
-    "qa/Cargo.lock": "f8bc83d5154b86dc97b2120ee55feaacdd940c76926f6e90df68c5d2e92b4ac9",
-    "qa/fuzz/Cargo.lock": "61074f12c903dd9d657a3fad1774fdf2fd62ed8c07020cb01086db2b0d9df335",
+    "qa/Cargo.lock": "f1f1501c2141bd2d54a98ea3394adcb88dd472a15fca9f4994284fc6d36f0acc",
+    "qa/fuzz/Cargo.lock": "236552f3d13c39b73b7409caa066e74c2d817bc0a4806c7e0599e030ebef3ee8",
     "scripts/generate-cargo-notices.py": "55130b1d18e28a5c3070e3beacebe1e59643b76d98607dfd783eb0b94fd7f050"
   },
   "packages": [
@@ -10687,13 +10687,13 @@
       ]
     },
     {
-      "package": "pin-project-lite@0.2.17",
+      "package": "pin-project-lite@0.2.19",
       "license": "Apache-2.0 OR MIT",
       "selected_terms": [
         "MIT"
       ],
-      "source_url": "https://crates.io/api/v1/crates/pin-project-lite/0.2.17/download",
-      "source_sha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
+      "source_url": "https://crates.io/api/v1/crates/pin-project-lite/0.2.19/download",
+      "source_sha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
       "lockfiles": [
         "Cargo.lock",
         "qa/Cargo.lock"
@@ -12791,13 +12791,13 @@
       ]
     },
     {
-      "package": "serde@1.0.229",
+      "package": "serde@1.0.230",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
         "MIT"
       ],
-      "source_url": "https://crates.io/api/v1/crates/serde/1.0.229/download",
-      "source_sha256": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+      "source_url": "https://crates.io/api/v1/crates/serde/1.0.230/download",
+      "source_sha256": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
       "lockfiles": [
         "Cargo.lock",
         "qa/Cargo.lock",
@@ -12839,13 +12839,13 @@
       ]
     },
     {
-      "package": "serde_core@1.0.229",
+      "package": "serde_core@1.0.230",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
         "MIT"
       ],
-      "source_url": "https://crates.io/api/v1/crates/serde_core/1.0.229/download",
-      "source_sha256": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+      "source_url": "https://crates.io/api/v1/crates/serde_core/1.0.230/download",
+      "source_sha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
       "lockfiles": [
         "Cargo.lock",
         "qa/Cargo.lock",
@@ -12864,13 +12864,13 @@
       ]
     },
     {
-      "package": "serde_derive@1.0.229",
+      "package": "serde_derive@1.0.230",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
         "MIT"
       ],
-      "source_url": "https://crates.io/api/v1/crates/serde_derive/1.0.229/download",
-      "source_sha256": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
+      "source_url": "https://crates.io/api/v1/crates/serde_derive/1.0.230/download",
+      "source_sha256": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
       "lockfiles": [
         "Cargo.lock",
         "qa/Cargo.lock",
@@ -12889,13 +12889,13 @@
       ]
     },
     {
-      "package": "serde_json@1.0.151",
+      "package": "serde_json@1.0.157",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
         "MIT"
       ],
-      "source_url": "https://crates.io/api/v1/crates/serde_json/1.0.151/download",
-      "source_sha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
+      "source_url": "https://crates.io/api/v1/crates/serde_json/1.0.157/download",
+      "source_sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
       "lockfiles": [
         "Cargo.lock",
         "qa/Cargo.lock",
@@ -18761,5 +18761,5 @@
       ]
     }
   ],
-  "notice_sha256": "f62f897e8a819486bcb91f26084d0ebb45ab4d91943a035e8d07dc60162b50f6"
+  "notice_sha256": "e04712de6fbbad591dea0bcb8efb2f46713807f9b650fdebe533a9118348831d"
 }
