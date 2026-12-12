@@ -13,6 +13,9 @@
 #
 # Needs dpkg, apt, rpm, rpm2cpio and cpio. Writes a summary to
 # $RUSTPY_PACKAGE_ACCEPTANCE_DIR/linux-<arch>.txt when that variable is set.
+# With RUSTPY_RPM_TEST_IMAGE (an RPM-based container image such as
+# registry.fedoraproject.org/fedora:latest) and Docker, the .rpm is also installed with
+# dnf, started and removed inside a container of that image.
 set -euo pipefail
 
 (($# == 1)) || { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0" >&2; exit 2; }
@@ -92,16 +95,34 @@ installed=0
 [[ ! -e /usr/bin/rustpy ]] || fail '/usr/bin/rustpy remains after removal'
 passed+=("Debian package: metadata, install, --version, --help, removal")
 
-# --- RPM package: metadata and payload (no RPM-based system here to install it on) ---
+# --- RPM package: metadata and payload, and installation in a container when asked ---
 step "RPM package"
 rpm_file="$(one "$assets/rustpy-*.$arch.rpm")"
 [[ $(rpm -qp --queryformat '%{NAME} %{ARCH}' "$rpm_file" 2>/dev/null) == "rustpy $arch" ]] || fail 'unexpected .rpm name or architecture'
 [[ $(rpm -qp --queryformat '%{VERSION}' "$rpm_file" 2>/dev/null) == "${version//-/\~}" ]] || fail 'unexpected .rpm version'
 rpm -qpl "$rpm_file" 2>/dev/null | grep -qx '/usr/bin/rustpy' || fail '.rpm does not install /usr/bin/rustpy'
 mkdir "$work/rpm"
-(cd "$work/rpm" && rpm2cpio "$rpm_file" | cpio -idm --quiet)
+# rpm2cpio reports failure for cargo-generate-rpm packages after writing the whole
+# payload; the extracted executable is what is checked.
+(cd "$work/rpm" && { rpm2cpio "$rpm_file" || true; } | cpio -idm --quiet) || fail '.rpm payload cannot be extracted'
+[[ -x $work/rpm/usr/bin/rustpy ]] || fail '.rpm payload has no executable /usr/bin/rustpy'
 check_cli rpm "$work/rpm/usr/bin/rustpy"
-passed+=("RPM package: metadata, payload --version, --help (not installed)")
+passed+=("RPM package: metadata, payload --version, --help")
+rpm_installed='RPM installation on an RPM-based system, '
+if [[ -n ${RUSTPY_RPM_TEST_IMAGE:-} ]]; then
+  step "RPM installation in $RUSTPY_RPM_TEST_IMAGE"
+  docker run --rm -v "$assets:/packages:ro" -e "EXPECTED=RustPy $version" -e "PACKAGE=/packages/$(basename -- "$rpm_file")" \
+    "$RUSTPY_RPM_TEST_IMAGE" sh -euc '
+      dnf install -y "$PACKAGE" >/tmp/dnf-install.log 2>&1 || { cat /tmp/dnf-install.log >&2; exit 1; }
+      [ "$(command -v rustpy)" = /usr/bin/rustpy ]
+      text="$(RUSTPY_CONFIG_DIR=/tmp/rustpy-config rustpy --version)"
+      [ "$text" = "$EXPECTED" ] || { echo "unexpected version output: $text" >&2; exit 1; }
+      dnf remove -y rustpy >/tmp/dnf-remove.log 2>&1 || { cat /tmp/dnf-remove.log >&2; exit 1; }
+      [ ! -e /usr/bin/rustpy ]
+    ' || fail "RPM installation in $RUSTPY_RPM_TEST_IMAGE failed"
+  passed+=("RPM package: dnf install, --version and removal in $RUSTPY_RPM_TEST_IMAGE")
+  rpm_installed=''
+fi
 
 # --- AppImage, when this build made one ---
 shopt -s nullglob
@@ -117,8 +138,7 @@ fi
 
 summary="RustPy $version Linux $arch package acceptance: passed
 $(printf '  %s\n' "${passed[@]}")
-Not covered: GUI start, desktop integration, RPM installation on an RPM-based system,
-upgrades from an older release."
+Not covered: GUI start, desktop integration, ${rpm_installed}upgrades from an older release."
 echo "$summary"
 if [[ -n ${RUSTPY_PACKAGE_ACCEPTANCE_DIR:-} ]]; then
   mkdir -p -- "$RUSTPY_PACKAGE_ACCEPTANCE_DIR"

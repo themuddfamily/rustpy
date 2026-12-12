@@ -1,6 +1,6 @@
 name: Release builds
-# Manual Windows release workflow; other platform packaging is an explicit opt-in.
-# Publishing a GitHub release and building the Flatpak/Snap packages are opt-in inputs.
+# Manual release workflow: Windows packages by default; the Linux packages, the Snap, the
+# macOS disk image and publishing a GitHub release are opt-in inputs.
 # The Microsoft Store (MSIX) steps stay disabled until the package identity in
 # packaging/windows/msix/identity.env is replaced with real Partner Center values.
 on:
@@ -14,8 +14,12 @@ on:
         description: Build and test the Snap package (retained as an artifact, not published)
         type: boolean
         default: false
-      other_platforms:
-        description: Build Linux and macOS packages (requires platform-specific native evidence)
+      linux:
+        description: Build and test the Linux packages (tar archive, .deb, .rpm); published when publishing
+        type: boolean
+        default: false
+      macos:
+        description: Build the macOS disk image (not yet distributable, see packaging/README.md)
         type: boolean
         default: false
       windows:
@@ -38,7 +42,7 @@ env:
   RUST_TEST_THREADS: '2'
 jobs:
   linux:
-    if: ${{ inputs.other_platforms }}
+    if: ${{ inputs.linux }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -90,7 +94,8 @@ jobs:
       - name: Package acceptance
         run: |
           echo "RUSTPY_PACKAGE_ACCEPTANCE_DIR=$RUNNER_TEMP/rustpy-package-acceptance" >> "$GITHUB_ENV"
-          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" scripts/test-linux-packages.sh target/linux-assets
+          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" \
+            RUSTPY_RPM_TEST_IMAGE=registry.fedoraproject.org/fedora:latest scripts/test-linux-packages.sh target/linux-assets
       # The packages are already compressed: do not deflate them again.
       - name: Retain candidate Linux packages
         uses: actions/upload-artifact@v7
@@ -424,7 +429,7 @@ jobs:
           path: target/msix/*.msixbundle
           if-no-files-found: error
   macos:
-    if: ${{ inputs.other_platforms }}
+    if: ${{ inputs.macos }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -467,7 +472,9 @@ jobs:
       # Destructive mode builds on the runner itself, an Ubuntu 24.04 host like the core24
       # base, and installs the build packages: it runs as root with the runner's toolchain.
       - name: Snap package
-        run: sudo env "PATH=$PATH" "HOME=$HOME" CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" packaging/linux/build-snap.sh --destructive-mode
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" packaging/linux/build-snap.sh --destructive-mode
+          sudo chown -R "$(id -u):$(id -g)" target/snap
       # Without the host's unixODBC the executable starts only with the library the snap carries.
       - name: Snap acceptance
         run: |

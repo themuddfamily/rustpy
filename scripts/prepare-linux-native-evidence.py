@@ -30,7 +30,9 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 SHA256 = re.compile(r'[0-9a-f]{64}')
 INPUT = re.compile(r'''/[^\s():"']+\.(?:rlib|a|o|so(?:\.[0-9]+)*)(?=[\s():"']|$)''')
-RELATIVE_INPUT = re.compile(r'''(?<![A-Za-z0-9_./+-])(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+\.(?:rlib|a|o|so(?:\.[0-9]+)*)(?=[\s():"']|$)''')
+# Not after "*" or "?": GNU ld's map prints its linker script, whose input section
+# patterns (*crtbegin.o, *crtend?.o) name no file.
+RELATIVE_INPUT = re.compile(r'''(?<![A-Za-z0-9_./+*?-])(?:[A-Za-z0-9_.+-]+/)*[A-Za-z0-9_.+-]+\.(?:rlib|a|o|so(?:\.[0-9]+)*)(?=[\s():"']|$)''')
 RETAINED_NATIVE = {'libgit2-sys', 'libssh2-sys', 'libz-sys', 'libsqlite3-sys', 'openssl-src'}
 AUDITED_NATIVE = RETAINED_NATIVE | {'ring', 'blake3'}
 # Ubuntu source packages whose shared libraries a package may carry.

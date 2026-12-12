@@ -98,6 +98,9 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         self.assertEqual(EVIDENCE.link_inputs(text), [Path('/build/deps/libring-123.rlib'), Path('/usr/lib/libc.so.6')])
         self.assertIn(self.root / 'unknown/native.a',
                       EVIDENCE.link_inputs('/usr/lib/crti.o\nunknown/native.a\n', self.root))
+        # GNU ld prints its linker script in the map: section patterns are not inputs.
+        script = ' *crtbegin.o(.ctors)\n *crtbegin?.o(.ctors)\n *(EXCLUDE_FILE(*crtend?.o *crtend.o) .ctors)\nLOAD /usr/lib/crtn.o\n'
+        self.assertEqual(EVIDENCE.link_inputs(script, self.root), [Path('/usr/lib/crtn.o')])
         with self.assertRaisesRegex(ValueError, 'no object'):
             EVIDENCE.link_inputs('no recorded inputs\n')
 
