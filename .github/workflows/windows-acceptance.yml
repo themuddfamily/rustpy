@@ -10,11 +10,9 @@ on:
         description: Run id whose Windows artifact to test (CI test package or release workflow package); empty = the latest release
         default: ''
       arm64:
-        description: Also run on windows-11-arm (the x64 package under emulation)
+        description: Also run on windows-11-arm (experimental; the x64 package under emulation)
         type: boolean
-        default: true
-  push:
-    branches: [release/windows-acceptance]
+        default: false
 permissions:
   contents: read
   actions: read
@@ -32,19 +30,22 @@ jobs:
             target: x86_64-pc-windows-msvc
           # Hosted Windows ARM64 runners have no OpenGL 2 driver and Mesa publishes no Windows
           # arm64 build, so this leg runs the x64 package under Windows 11's x64 emulation: it
-          # checks the GUI and NVDA on Windows 11 ARM64, not the native arm64 binary.
+          # checks the GUI and NVDA on Windows 11 ARM64, not the native arm64 binary. Experimental:
+          # Mesa's softpipe is slow there and the image's shell can keep the foreground, so this leg
+          # does not fail the workflow.
           - runner: windows-11-arm
             arch: x86_64
             target: x86_64-pc-windows-msvc
     name: GUI and NVDA (${{ matrix.runner }}, ${{ matrix.arch }} build)
     runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.runner == 'windows-11-arm' }}
     timeout-minutes: 30
     steps:
       - name: Skip arm64 when not requested
         id: gate
         shell: pwsh
         env:
-          ARM64: ${{ github.event_name != 'workflow_dispatch' || inputs.arm64 }}
+          ARM64: ${{ inputs.arm64 }}
         run: |
           $run = ('${{ matrix.runner }}' -ne 'windows-11-arm') -or ($env:ARM64 -eq 'true')
           "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -58,7 +59,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run_id || '49100564577' }}
+          RUN_ID: ${{ inputs.run_id }}
           ARCH: ${{ matrix.arch }}
           TARGET: ${{ matrix.target }}
         run: |

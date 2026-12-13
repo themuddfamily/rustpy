@@ -31,6 +31,10 @@ the screen reader on a real Windows desktop and writes one zip to send back.
 4. Send back the zip whose path is printed at the end
    (`Desktop\rustpy-nvda-acceptance-<date>.zip`).
 
+The console ends with a list of checks: PASS, FAIL, WARN (a known
+accessibility gap that is reported but does not fail the run, such as the
+menus being exposed as buttons) and INFO.
+
 From a PowerShell window the same run is
 
     powershell -ExecutionPolicy Bypass -File .\run-nvda-acceptance.ps1
@@ -76,10 +80,12 @@ up (for example no download); 3: refused because NVDA is running.
   Line. For each stop it records what NVDA spoke and what UI Automation reports
   as focused (role, name, toggle state, value) and checks the expected name,
   role and state phrases. It dumps the UI Automation tree (names, control
-  types, states, shortcuts) of the main window and of the File menu, Find
-  Action, Settings and Go to Line, and fails on any focusable or interactive
-  control without a name. Closing the window (`WM_CLOSE`) must exit RustPy with
-  code 0 and leave no child process. The portable NVDA is quit with its own
+  types, states, shortcuts, bounds) of the main window and of the File menu,
+Find Action, Settings and Go to Line, fails on any control (button, edit, check
+box, ...) without a name and warns about unnamed focusable containers. It
+opens the terminal and closes the window (`WM_CLOSE`): the "Exit RustPy"
+question must take the focus on "Terminate and Exit", and Space must exit
+RustPy with code 0 and leave no child process. The portable NVDA is quit with its own
   `-q` and deleted.
 
 The zip holds `results.json` (every check with pass/fail, every stop with its
@@ -94,10 +100,16 @@ computer name are replaced in the text files. The folder is deleted at the end.
 
 `.github/workflows/windows-acceptance.yml` (Actions > Windows acceptance > Run
 workflow) runs the same `.bat` under Windows PowerShell 5.1 on `windows-2025`
-and `windows-11-arm`, against the latest release or, with `run_id`, the Windows
-package artifact of a release-workflow run or CI's x64 test package, and keeps
-the zip as an artifact. Hosted runners have no OpenGL 2 driver, so that
-workflow alone places Mesa's llvmpipe `opengl32.dll` beside `rustpy.exe`.
+(and, with `arm64` ticked, `windows-11-arm`) against the latest release's x64
+portable zip or, with `run_id`, the x64 package artifact of a release-workflow
+run or CI's x64 test package, and keeps the zip as an artifact. Hosted runners
+have no OpenGL 2 driver, so that workflow alone places Mesa's `opengl32.dll`
+beside `rustpy.exe` (llvmpipe on x64). Mesa publishes no Windows arm64 build,
+so the ARM64 leg runs the x64 package under Windows 11's x64 emulation with
+Mesa's softpipe: it checks Windows 11 and NVDA on ARM64, not the native arm64
+binary. That leg is experimental and does not fail the workflow (softpipe is
+slow, and the image's shell can keep the foreground). Run the script on an
+ARM64 PC for the native build.
 
 ### What only a person can judge
 

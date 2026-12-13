@@ -88,8 +88,8 @@ announcement" live region, modal Shift+Tab) and Go to Line; each stop records NV
 and the UI Automation focus, and the UI Automation trees of the window and its dialogs are
 dumped and audited for unnamed controls. The same run first replays a GUI tour with
 `--input-script` and screenshots. It writes one zip to send back;
-`.github/workflows/windows-acceptance.yml` runs it on hosted Windows x64 and ARM64 runners
-(dispatch only). See [windows/README.md](windows/README.md#gui-and-nvda-screen-reader-acceptance)
+`.github/workflows/windows-acceptance.yml` runs it on hosted Windows runners
+(dispatch only; the x64 build, also under emulation on Windows 11 ARM64). See [windows/README.md](windows/README.md#gui-and-nvda-screen-reader-acceptance)
 for the steps and for what still needs a person (listening quality, braille, real GPU and
 high-DPI displays).
 
