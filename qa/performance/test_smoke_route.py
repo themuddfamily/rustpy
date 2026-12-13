@@ -49,9 +49,15 @@ class SmokeRouteContracts(unittest.TestCase):
         for cores,workers in ((0,None),(4,0)):
             with self.assertRaises(ValueError): worker_plan(cores,workers)
 
+    def test_cancellation_edits_follow_the_debounce_not_the_step_scale(self):
+        commands,_ = input_commands('native10k',3.0)
+        start = commands.index('mark cancellation')
+        self.assertEqual(commands[start+1:start+5],['type x','wait 0.36','key Backspace','wait 0.36'])
+        self.assertNotIn('mark cancellation',input_commands('largefile')[0])
+
     def test_script_steps_are_marked_and_waits_scale(self):
         commands,marks = input_commands('native10k',2.0)
-        self.assertEqual(marks,['start','typing','power-save-on','power-save-off','invalidate-caches','invalidate-caches-apply','save','end'])
+        self.assertEqual(marks,['start','typing','cancellation','power-save-on','power-save-off','invalidate-caches','invalidate-caches-apply','save','end'])
         # The action opens the Invalidate Caches dialog; a second Enter (its
         # default button) applies it before the script moves on.
         opened = commands.index('typefast Invalidate Caches')

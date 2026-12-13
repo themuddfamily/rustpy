@@ -10,8 +10,8 @@ detail lives in [roadmap.md](roadmap.md); user-facing issues are listed in
 - Version 1.0.0. [CHANGELOG.md](CHANGELOG.md) has a dated `1.0.0` section for the first public
   release. [RustPy v1.0.0](https://github.com/themuddfamily/rustpy/releases/tag/v1.0.0)
   is published with Windows x64 and ARM64 setup, MSI and portable packages plus checksums.
-- Roadmap: 291 feature items, 287 done (`[x]`), 4 partial (`[~]`), none untouched.
-  Remaining work covers Windows GUI acceptance, a distributable macOS build, NVDA, performance targets
+- Roadmap: 291 feature items, 288 done (`[x]`), 3 partial (`[~]`), none untouched.
+  Remaining work covers Windows GUI acceptance, a distributable macOS build, NVDA
   and recorded corpus/oracle/fuzz runs.
 - Linux is the primary development platform and the best-tested one. Windows 11 (x64) has been
   checked for interpreters, browsers and the web preview. Native x64 and ARM64 installer
@@ -35,7 +35,6 @@ The published-release verification below records the current evidence and remain
 | Roadmap item | What is missing |
 |---|---|
 | §8 Cross-platform builds | Interactive Windows GUI acceptance; a distributable macOS disk image; licence evidence for the AppImage and the Flatpak |
-| §8 Performance targets | Interactive GUI latency is unmeasured; the headless typing-frame gate passes locally (see below) |
 | §8 Accessibility | NVDA (Windows); Linux was checked with Orca |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
 
@@ -63,7 +62,24 @@ The local typing-frame gate passes on an otherwise idle host (2026-11-25, two co
 the code/completion frame measured 34-41 ms p95 against the 60 ms bound in the test
 profile, and 22-28 ms in a release build, where plain typing measured 10-12 ms p95.
 The 83.5 ms figure recorded for 1.0.0 was taken while the shared host was under load.
-These are headless frame timings; latency in the interactive GUI has not been measured.
+These are headless frame timings.
+
+The performance driver measured the release build in the GUI (2026-12-13, Linux, Xvfb with the
+software renderer, ten cores, nine analysis workers). Every stage passed:
+
+| Target | Limit | Measured |
+|---|---|---|
+| Cold start, process birth to first frame | < 2 s | 111-169 ms (12 runs) |
+| Typing with highlighting, p95 | < 16 ms | 7.8-10.7 ms |
+| Completion popup, p95 | < 100 ms | 11-25 ms |
+| Superseded analysis stops, p95 | < 100 ms | 6.5-31 ms |
+| 10k-file project | indexed in the background | 10,002 files, 343-619 frames drawn meanwhile, 470-550 MB |
+| 100k-file project, peak memory | < 1 GB | 954-979 MB (four runs) |
+| Million-line analysis | < 300 s | 30 s |
+
+The 100k-file peak leaves 2-4 % of margin. It is reached while the index is rebuilt after
+Invalidate Caches; one run peaked at 740 MB. Timings end at completed layout, not at
+presentation, and no hardware GPU was measured.
 Packages are unsigned. Interactive Windows GUI, accessibility, embedded-browser
 acceptance and older-version upgrades remain unverified. Linux, macOS and Store installers
 are not published for 1.0.0 or 1.0.1. Corpus, CPython oracle and fuzz gates still need recorded runs with their

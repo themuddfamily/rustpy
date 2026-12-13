@@ -137,6 +137,14 @@ def input_commands(stage, scale=1.0):
         commands.append("mark typing")
         for _ in range(25):
             commands += ["key Space ctrl", scaled_wait(.15, scale), "key Escape", "type x", "key Backspace", scaled_wait(.35, scale)]
+        # An edit 60 ms after the debounce (0.3 s) has started an analysis supersedes
+        # that run while it works; without these the trace holds no cancelled run and
+        # the cancellation check has nothing to measure. The interval is not scaled:
+        # it follows the editor's debounce, not the speed of the UI.
+        commands.append("mark cancellation")
+        for _ in range(20):
+            commands += ["type x", "wait 0.36", "key Backspace", "wait 0.36"]
+        commands.append(scaled_wait(1, scale))
         for mark, action in (("power-save-on","Power Save Mode"), ("power-save-off","Power Save Mode"), ("invalidate-caches","Invalidate Caches")):
             commands += ["mark "+mark, "key A ctrl shift", scaled_wait(.2, scale), "typefast " + action, scaled_wait(.2, scale), "key Enter", scaled_wait(.5, scale)]
             if action == "Power Save Mode": commands += ["type x", "key Backspace", scaled_wait(1, scale)]

@@ -126,6 +126,12 @@ sure the binary you check is the one you just built. `RUSTPY_SMOKE_TIMEOUT`,
   `--release-binary` for release). The roadmap latency/memory targets apply to the
   **release** build, which is what users run; with `both`, the debug result is
   reported alongside and labelled as not carrying the target.
+- **Memory watchdog.** The watchdog stops the run when the whole process tree, Xvfb and
+  wrappers included (about 80 MB), reaches `--memory-limit-bytes` (default 1 GB). The
+  1 GB target applies to RustPy and its children only, so `memory100k` needs a higher
+  watchdog, for example `--memory-limit-bytes 2000000000`, and `--seconds 300`.
+- **Cancellation.** After the typing samples the script edits 60 ms after the editor's
+  debounce has started an analysis, so the trace holds superseded runs to time.
 - **Script steps.** The input script records `mark` steps in the trace; the capture
   waits for the whole script up to `--seconds` (60..900) and `--step-scale` stretches
   its waits. A step that never ran is reported as "not reached" and fails, as do the
