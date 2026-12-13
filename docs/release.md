@@ -17,7 +17,9 @@ the Linux x86_64 and aarch64 packages. Its inputs:
 - `windows=false` skips the Windows packages for a dry run of the other platforms; nothing
   can be published without them.
 
-The AppImage, Flatpak and Microsoft Store jobs remain disabled.
+`sandbox_packages=true` also builds the Snap and the Flatpak bundle on x86_64 and aarch64, tests
+their command-line start and keeps them, with their licence evidence, as workflow artifacts;
+they are not published. The AppImage and Microsoft Store jobs remain disabled.
 
 1. **Pick the revision.** Start from a clean checkout of the commit to release. Update
    `version` in the root `Cargo.toml` and move the `[Unreleased]` entries of

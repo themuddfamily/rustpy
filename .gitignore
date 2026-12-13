@@ -5,7 +5,7 @@
 *.swp
 .DS_Store
 .claude/
-/packaging/linux/flatpak/cargo-sources.json
+/packaging/linux/flatpak/rustpy-app.json
 /qa/target
 /qa/fuzz/target
 

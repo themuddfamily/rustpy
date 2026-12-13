@@ -8,8 +8,7 @@ archive checksum must match Cargo.lock. `--cargo-vendor DIRECTORY` instead
 accepts an intact Cargo vendor tree, verifies every file against the original
 checksum-verified .crate archive, and exports those source trees. Original .crate
 archives must remain available in Cargo cache or RUSTPY_NATIVE_CRATE_CACHE
-(recursively searched). Offline Flatpak builds must provision these originals
-when preparing the vendor input. A self-asserted .cargo-checksum.json alone is
+(recursively searched). A self-asserted .cargo-checksum.json alone is
 insufficient authentication. Publish the
 result with the binary; retain the complete sources, not only the notices.
 
@@ -142,12 +141,13 @@ COPYING includes both the mingw-w64 MIT terms and Lockless BSD-style terms; do
 not label it only as a GCC exception or omit either notice. Toolchain revisions
 can differ; the exact package evidence is authoritative.
 
-Flatpak's unixODBC 2.3.12 must retain its COPYING/LGPL and relevant file headers,
-exact source archive, patches and actual module build instructions. Keep the
-library dynamically replaceable and provide concrete instructions for exporting
-an installed app, rebuilding the library with the recorded options, replacing
-/app/lib/libodbc.so*, and running the replacement (including any sandbox override
-needed). Permit reverse engineering for debugging modifications to the LGPL
+The unixODBC (and libltdl) carried by the Snap and the Flatpak must retain its
+COPYING/LGPL and relevant file headers, exact source package, patches and build
+instructions: they are unmodified Ubuntu package files, so the producer retains the
+exact Ubuntu source packages and copyright files. Keep the library dynamically
+replaceable and provide concrete instructions for exporting an installed app,
+rebuilding the library, replacing /app/lib/<multiarch>/libodbc.so* (Flatpak), and
+running the replacement (including any sandbox override needed). Permit reverse engineering for debugging modifications to the LGPL
 library. Do not prohibit that activity through an installer or EULA. LGPL source
 and replacement requirements apply even when the main application is permissive.
 

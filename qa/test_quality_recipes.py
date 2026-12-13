@@ -134,6 +134,32 @@ class QualityRecipes(unittest.TestCase):
         self.assertIn('rustpy-binary-${{ matrix.target }}-${{ github.sha }}', '\n'.join(jobs['package']))
         self.assertIn('-PackageOnly', '\n'.join(jobs['package']))
 
+    def test_sandbox_flatpak_is_built_accepted_and_retained_before_the_snap(self):
+        text = (ROOT / '.github/workflows/release.yml').read_text()
+        job = text.split('\n  sandbox-packages:\n', 1)[1].split('\n  publish:\n', 1)[0]
+        self.assertIn('    if: ${{ inputs.sandbox_packages }}', job)
+        self.assertIn('runner: [ubuntu-24.04, ubuntu-24.04-arm]', job)
+        build = job.split('      - name: Flatpak bundle\n', 1)[1].split('\n      - name:', 1)[0]
+        self.assertEqual(build.strip().splitlines()[0], 'run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle')
+        self.assertIn('sudo apt-get install -y flatpak flatpak-builder', job)
+        for fetch in ('cargo fetch --locked\n', 'cargo fetch --locked --manifest-path qa/Cargo.toml\n',
+                      'cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml\n'):
+            self.assertIn(fetch, job.split('      - name: Flatpak bundle\n', 1)[0])
+        acceptance = job.split('      - name: Flatpak acceptance\n', 1)[1].split('\n      - name:', 1)[0]
+        for check in ('flatpak install --user --noninteractive --bundle', '--command=rustpy "$app" --version',
+                      '--command=rustpy "$app" --help', "'--command=sha256sum'", 'desktop-file-validate',
+                      'flatpak uninstall --user --noninteractive "$app"', 'runtime-manifest.json'):
+            self.assertIn(check, acceptance)
+        # Never the GUI: every start of the executable passes --version or --help.
+        for line in acceptance.splitlines():
+            if '--command=rustpy "$app"' in line:
+                self.assertRegex(line, r'--command=rustpy "\$app" --(version|help)')
+        self.assertIn('name: sandbox-flatpak-${{ runner.arch }}', job)
+        self.assertIn('target/flatpak/*-native-licenses.zip', job)
+        # Built while the host still has the Ubuntu unixODBC files the Flatpak carries.
+        self.assertLess(job.index('      - name: Flatpak bundle'), job.index('sudo apt-get remove -y libodbc2'))
+        self.assertNotIn('if: ${{ false }}', job)
+
     def test_expensive_gates_are_explicit_and_fuzz_is_bounded(self):
         recipe = load('quality_recipe', ROOT / 'scripts/quality.py')
         self.assertIn('bench', recipe.STAGES)

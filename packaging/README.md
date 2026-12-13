@@ -79,9 +79,10 @@ Database-specific ODBC drivers are not included by installing the driver manager
 AppImage, tar archives and checkout/user-prefix installs do not bundle unixODBC;
 install the host runtime before launching them (Debian/Ubuntu: `libodbc2`). The
 Snap recipe explicitly builds against `unixodbc-dev` and stages `libodbc2`.
-The GNOME runtime and SDK do not ship unixODBC, so the Flatpak manifest builds it
-(2.3.12) as its own module into `/app/lib`; its configuration files are read from
-`/app/etc`, and the host's `/etc/odbcinst.ini` and drivers are not visible in the sandbox.
+The GNOME runtime does not ship unixODBC, so the Flatpak carries the same Ubuntu
+`libodbc.so.2` and `libltdl.so.7` files as the Snap in `/app/lib/<multiarch>`; the host's
+`/etc/odbcinst.ini` and drivers are not visible in the sandbox (set `ODBCSYSINI`/`ODBCINI`
+with `flatpak override --user --env=` to use your own configuration).
 
 ### AppImage
 
@@ -170,10 +171,14 @@ installs system-wide, so it is for disposable machines such as CI runners only.
 The Snap recipe does the same inside snapcraft: it links with a library search path for the
 unixODBC library it stages, and the evidence producer accepts that library (and libltdl)
 as byte-identical copies of the build host's Ubuntu package files, with their exact source
-packages. The AppImage and the Flatpak cannot pass the gate yet: the AppImage embeds the
-AppImage runtime, a separate static executable that needs its own reviewed source and
-licence evidence, and the Flatpak links against the GNOME SDK's toolchain, for which there
-is no evidence producer.
+packages. The Flatpak is built the same way: `packaging/linux/flatpak/build-flatpak.sh`
+links the executable on the Ubuntu 24.04 host (not in the GNOME SDK) with a run path to
+`/app/lib/<multiarch>`, where it puts the host's unixODBC files, and the manifest only
+copies that tree into `/app` without stripping it, on the GNOME runtime (glibc newer than
+2.39, WebKitGTK 4.1). The producer then covers the finished `/app` tree as it covers the
+Snap; the runtime is not part of the bundle. The AppImage cannot pass the gate yet: it
+embeds the AppImage runtime, a separate static executable that needs its own reviewed
+source and licence evidence.
 
 ### Install for the current user from a checkout
 
@@ -448,9 +453,9 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
    `publish=false` for a dry run. By default it builds Windows x64 and ARM64 portable ZIPs,
    setup executables and MSI installers on native runners, and the Linux tar archives,
    `.deb` and `.rpm` packages (`linux`, on by default), which are published with the release
-   when their jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow artifact;
-   `macos=true` attempts the macOS disk image, which is not distributable yet. The
-   AppImage, Flatpak and Microsoft Store jobs stay disabled.
+   when their jobs pass; `sandbox_packages=true` builds and tests the Snap and the Flatpak
+   bundle as workflow artifacts; `macos=true` attempts the macOS disk image, which is not
+   distributable yet. The AppImage and Microsoft Store jobs stay disabled.
 3. `scripts/build-windows-release.ps1` builds with the static CRT and records the compiler,
    SDK, final LINK invocation, map and library trace. The native evidence producer verifies
    the actual executable, retains matching Rust/native crate sources and Microsoft vendor
@@ -498,8 +503,8 @@ replacement instructions. Microsoft runtime records use the vendor evidence sche
 with retained redistribution terms and actual linkage inventories; standalone vendor
 library archives are not included. Unknown runtimes stop packaging. Regenerate the
 binary hash after staging/stripping. Make that manifest and its referenced files
-available inside the Snap build environment too (Flatpak stages its bundle on the
-host after the build). Host libraries are supplied by the system.
+available inside the Snap build environment too (the Flatpak's gate runs on the host
+after flatpak-builder). Host libraries are supplied by the system.
 
 Because the bundle no longer travels with the packages, staging also fails when a
 licence or notice text it retains is missing from `THIRD-PARTY-NOTICES.txt`: the

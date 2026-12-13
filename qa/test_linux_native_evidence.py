@@ -154,6 +154,35 @@ class LinuxNativeEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'own evidence'):
             EVIDENCE.bundled_libraries(runtime, binary, host, lambda path: ('libodbc2', 'unixodbc', '2.3.12-1', copyright_file))
 
+    def test_flatpak_libraries_under_app_lib_multiarch_match_the_host_paths(self):
+        # The Flatpak's /app/lib/<multiarch> corresponds to /lib/<multiarch> on the build host
+        # (a merged-/usr link to /usr/lib); soname links are covered with their targets.
+        runtime = self.root / 'files'
+        host = self.root / 'host'
+        (runtime / 'bin').mkdir(parents=True)
+        (runtime / 'lib/x86_64-linux-gnu').mkdir(parents=True)
+        (host / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True)
+        (host / 'lib').symlink_to('usr/lib')
+        binary = runtime / 'bin/rustpy'
+        binary.write_bytes(elf())
+        library = elf(code=b'\x90')
+        (host / 'usr/lib/x86_64-linux-gnu/libodbc.so.2.0.0').write_bytes(library)
+        (host / 'usr/lib/x86_64-linux-gnu/libodbc.so.2').symlink_to('libodbc.so.2.0.0')
+        (runtime / 'lib/x86_64-linux-gnu/libodbc.so.2.0.0').write_bytes(library)
+        (runtime / 'lib/x86_64-linux-gnu/libodbc.so.2').symlink_to('libodbc.so.2.0.0')
+        copyright_file = self.root / 'copyright'
+        owners = []
+
+        def owner(path):
+            owners.append(path)
+            return 'libodbc2', 'unixodbc', '2.3.12-1', copyright_file
+        found = EVIDENCE.bundled_libraries(runtime, binary.resolve(), host, owner)
+        sha = hashlib.sha256(library).hexdigest()
+        self.assertEqual(found, {('unixodbc', '2.3.12-1'): {'copyright': {copyright_file}, 'files': {
+            'lib/x86_64-linux-gnu/libodbc.so.2': sha, 'lib/x86_64-linux-gnu/libodbc.so.2.0.0': sha}}})
+        # dpkg is asked about the real directory, as merged-/usr Ubuntu records the files.
+        self.assertTrue(all(path.parent == (host / 'usr/lib/x86_64-linux-gnu').resolve() for path in owners))
+
     def test_native_crate_source_authentication_uses_the_lock_checksum(self):
         cargo = self.root / 'cargo'
         cache = cargo / 'registry/cache/index'

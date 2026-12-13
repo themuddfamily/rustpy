@@ -461,12 +461,95 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # The Flatpak links against the GNOME SDK's toolchain, for which there is no linkage
-      # evidence producer yet (the Linux one reads Ubuntu package metadata): it stays
-      # disabled until one exists. It also needs flatpak-builder and the pinned SDK.
+      # The Flatpak packages an executable linked on this Ubuntu host, with the unixODBC
+      # files of its Ubuntu packages: it runs before the Snap acceptance removes libodbc2.
+      - name: Flatpak build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev
+          # bubblewrap needs unprivileged user namespaces, which Ubuntu 24.04 restricts.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path qa/Cargo.toml
+          cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
       - name: Flatpak bundle
-        if: ${{ false }}
         run: packaging/linux/flatpak/build-flatpak.sh --no-install --bundle
+      # Installs the bundle for the runner user and starts only the command line: no display.
+      - name: Flatpak acceptance
+        run: |
+          set -euo pipefail
+          version="$(awk -F'"' '/^\[/ { s = $0 } s == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          app=dev.rustpy.RustPy
+          bundle="$(ls target/flatpak/RustPy-"$version"-*.flatpak)"
+          flatpak install --user --noninteractive --bundle "$bundle"
+          run() { timeout 120 flatpak run --env=RUSTPY_CONFIG_DIR="$RUNNER_TEMP/flatpak-config" "$@"; }
+          text="$(run --command=rustpy "$app" --version)"
+          [ "$text" = "RustPy $version" ] || { echo "unexpected version output: $text" >&2; exit 1; }
+          run --command=rustpy "$app" --help | grep -q rustpy
+          # The installed files are the ones the licence evidence names, and the executable
+          # finds the carried unixODBC inside the sandbox.
+          python3 - "target/linux-evidence/$target/flatpak/runtime-manifest.json" "$app" <<'PYTHON'
+          import json
+          import subprocess
+          import sys
+
+          manifest = json.load(open(sys.argv[1]))
+          expected = {'bin/rustpy': manifest['binary_sha256']}
+          for component in manifest['components']:
+              expected.update(component['files'])
+          assert any('libodbc.so.2' in path for path in expected), expected
+          output = subprocess.run(['flatpak', 'run', '--command=sha256sum', sys.argv[2]] + ['/app/' + path for path in sorted(expected)],
+                                  check=True, capture_output=True, text=True).stdout
+          found = {line.split(None, 1)[1].removeprefix('/app/'): line.split()[0] for line in output.splitlines()}
+          if found != expected:
+              raise SystemExit(f'installed files differ from the licence evidence: {found} != {expected}')
+          print('\n'.join(f'{sha}  /app/{path}' for path, sha in sorted(found.items())))
+          PYTHON
+          libraries="$(run --command=ldd "$app" /app/bin/rustpy)"
+          echo "$libraries"
+          if grep -q 'not found' <<<"$libraries"; then echo 'the runtime lacks a library' >&2; exit 1; fi
+          grep -Eq 'libodbc\.so\.2 => /app/bin/\.\./lib/[a-z0-9_]+-linux-gnu/libodbc\.so\.2 ' <<<"$libraries"
+          # Exported desktop entry, icon and AppStream metadata.
+          data="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak"
+          desktop="$data/exports/share/applications/$app.desktop"
+          desktop-file-validate "$desktop"
+          grep -q "^Exec=.*flatpak run .*--command=rustpy .*$app" "$desktop"
+          grep -q "^Icon=$app$" "$desktop"
+          test -f "$data/exports/share/icons/hicolor/scalable/apps/$app.svg"
+          metainfo="$data/app/$app/current/active/files/share/metainfo/$app.metainfo.xml"
+          python3 - "$metainfo" "$app" <<'PYTHON'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(sys.argv[1]).getroot()
+          app = sys.argv[2]
+          assert root.findtext('id') == app, root.findtext('id')
+          assert root.findtext("launchable[@type='desktop-id']") == app + '.desktop'
+          assert root.findtext("icon[@type='stock']") == app
+          PYTHON
+          flatpak uninstall --user --noninteractive "$app"
+          if flatpak info --user "$app" >/dev/null 2>&1; then echo 'the Flatpak is still installed' >&2; exit 1; fi
+          [ ! -e "$desktop" ]
+          (cd target/flatpak && sha256sum RustPy-*.flatpak RustPy-*-native-licenses.zip > SHA256SUMS && cat SHA256SUMS)
+      - name: Retain the candidate Flatpak and its licence evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-flatpak-${{ runner.arch }}
+          path: |
+            target/flatpak/*.flatpak
+            target/flatpak/*-native-licenses.zip
+            target/flatpak/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      # The Snap builds in its own tree: drop the Flatpak build tree, SDK and runtime.
+      - name: Free the Flatpak build space
+        run: |
+          rm -rf target/flatpak target/linux-evidence "target/$(rustc -vV | sed -n 's/^host: //p')"
+          flatpak uninstall --user --noninteractive --all
       - name: snapcraft
         run: sudo snap install snapcraft --classic
       # Destructive mode builds on the runner itself, an Ubuntu 24.04 host like the core24
