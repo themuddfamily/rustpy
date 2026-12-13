@@ -466,6 +466,10 @@ jobs:
         with:
           path: target/macos-native/${{ matrix.target }}
           key: macos-native-${{ matrix.target }}-${{ hashFiles('packaging/macos/build-native-libraries.sh', 'packaging/macos/native-libraries.json') }}
+      # Some runner images have Homebrew's unixODBC, which odbc-sys would link instead.
+      - name: Remove Homebrew's unixODBC
+        run: |
+          if brew list --versions unixodbc; then brew uninstall --ignore-dependencies unixodbc; fi
       - name: Release executable with retained link evidence
         run: scripts/build-macos-release.sh '${{ matrix.target }}'
       - name: Retain the executable and its link evidence

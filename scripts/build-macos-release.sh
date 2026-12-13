@@ -66,7 +66,7 @@ export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=none
 features="${RUSTPY_RELEASE_FEATURES-native-web-preview}"
 cargo rustc --locked --release -p rustpy --bin rustpy --target "$target" ${features:+--features "$features"} -- \
   -C "linker=$launcher" -C "link-arg=-Wl,-map,$map" -C link-arg=-Wl,-t \
-  -C 'link-arg=-Wl,-rpath,@executable_path/../Frameworks'
+  -C 'link-arg=-Wl,-rpath,@executable_path/../Frameworks' -A linker_messages
 
 binary="$base/$target/release/rustpy"
 [[ -x $binary && -f $proof/link-record.json ]] || { echo 'build-macos-release: the link left no executable or link record' >&2; exit 1; }

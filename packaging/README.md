@@ -368,25 +368,48 @@ pricing, and submit for certification.
 
 ## macOS
 
-You need the Xcode command line tools for `codesign`, `lipo` and `hdiutil`; `sips`, `iconutil`
-and `qlmanage` ship with macOS. `create-dmg` (`brew install create-dmg`) and `rsvg-convert`
-(`brew install librsvg`) are optional. To distribute beyond your own machines, you also need
-an Apple Developer ID.
+You need the Xcode command line tools for `codesign`, `lipo`, `install_name_tool` and
+`hdiutil`; `sips`, `iconutil`, `qlmanage` and Perl ship with macOS. `create-dmg`
+(`brew install create-dmg`) and `rsvg-convert` (`brew install librsvg`) are optional. Do not
+have Homebrew's `unixodbc` installed while building (the build stops if it is): odbc-sys
+would link it instead of the bundled library. To distribute without the Gatekeeper prompt,
+you also need an Apple Developer ID.
 
 ```sh
-packaging/macos/build-app.sh                    # cargo build, RustPy.app, RustPy-<version>-arm64.dmg
-packaging/macos/build-app.sh --universal        # arm64 + x86_64 merged with lipo
+packaging/macos/build-app.sh                    # build, RustPy.app, RustPy-<version>-arm64.dmg
 packaging/macos/build-app.sh --no-build --no-dmg
+# universal: build each architecture on a Mac of that architecture, then join them
+scripts/build-macos-release.sh aarch64-apple-darwin   # on Apple silicon
+scripts/build-macos-release.sh x86_64-apple-darwin    # on an Intel Mac
+# copy both target/macos-evidence/<target> directories onto one Mac, then
+packaging/macos/build-app.sh --universal --no-build
 CODESIGN_IDENTITY="Developer ID Application: Example (TEAMID)" NOTARY_PROFILE=rustpy \
-    packaging/macos/build-app.sh --universal
+    packaging/macos/build-app.sh --universal --no-build
 ```
+
+`scripts/build-macos-release.sh TARGET` first runs `packaging/macos/build-native-libraries.sh`,
+which builds OpenSSL and the unixODBC driver manager (with its own libltdl) as shared
+libraries from the upstream sources pinned in `packaging/macos/native-libraries.json`, for
+macOS 11, with the install names `@rpath/<file>`. Building them here rather than taking
+Homebrew's keeps the app independent of Homebrew and of the macOS version Homebrew's
+bottles require, and gives both architectures the same versions (Homebrew no longer
+provides Intel bottles of OpenSSL). It then links `rustpy` against them with the run path
+`@executable_path/../Frameworks`, through `scripts/record-native-link.py` (map and `-t`
+trace), and `scripts/prepare-macos-native-evidence.py inventory` attributes every linker
+input and runtime dependency. The executable is packaged exactly as linked: the release
+profile's debug information and rustc's stripping are switched off for this build. unixODBC
+reads `odbcinst.ini` and `odbc.ini` from the Homebrew prefix of the architecture
+(`/opt/homebrew/etc` or `/usr/local/etc`, where Homebrew-installed drivers register);
+`ODBCSYSINI` overrides it.
 
 `target/macos/RustPy.app` contains:
 
 - `Contents/MacOS/rustpy` and `Contents/PkgInfo`;
+- `Contents/Frameworks/libcrypto.3.dylib`, `libssl.3.dylib` and `libodbc.2.dylib`, each
+  joined from the builds of both architectures with `lipo`;
 - `Contents/Info.plist`: bundle id `dev.rustpy.RustPy` (or `$BUNDLE_ID`), the version from
   `Cargo.toml`, the Developer Tools category, Retina support, automatic graphics switching
-  and a minimum of macOS 11;
+  and the minimum macOS of `native-libraries.json` (11.0);
 - `Contents/Resources/rustpy.icns`. The script renders it from the SVG (`rsvg-convert`,
   `magick` or Quick Look, then `sips` and `iconutil`) or copies it from `--icon FILE.icns`.
   When neither is possible, the SVG is stored as a placeholder and Finder shows the generic
@@ -399,17 +422,27 @@ set, as on GitHub Actions). Otherwise it comes from `hdiutil create -format UDZO
 `Applications` symlink. With `NOTARY_PROFILE` (a profile saved by
 `xcrun notarytool store-credentials`), the disk image is also notarized and stapled.
 
-The disk image is not distributable yet, and the release workflow's `macos` job does not
-pass:
+Before signing, `scripts/prepare-macos-native-evidence.py manifest` checks that each slice
+of the universal executable is byte for byte the recorded link output of its architecture
+and that each library in `Contents/Frameworks` is the one built for each architecture, and
+writes the runtime manifest. `packaging/stage-native-licenses.py` then stages
+`RustPy-<version>-<arch>-native-licenses.zip` beside the disk image: the exact OpenSSL,
+unixODBC, Rust and native crate sources, licence texts, the build records, and build and
+replacement instructions. The bundled libraries' licence texts are in
+`packaging/NOTICE-macos-bundled-libraries.txt` (regenerate it with
+`python3 scripts/prepare-macos-native-evidence.py notice --sources DIR --output FILE` after
+changing the pins, then run `packaging/update-notices.py`).
 
-- The executable links OpenSSL (through libgit2 and libssh2) and unixODBC as shared
-  libraries of the build machine's Homebrew, so it starts only where the same Homebrew
-  packages are installed. A distributable build has to link them statically or carry them
-  in the bundle, with their licence evidence.
-- `--universal` cross-builds the x86_64 half on Apple Silicon, where Homebrew provides
-  those libraries for arm64 only; the build stops in `openssl-sys`.
-- There is no linkage evidence producer for Mach-O executables, so the licence gate has no
-  manifest for the bundle.
+The release workflow (`macos=true`) builds each architecture on its native runner (`macos-15`
+and `macos-15-intel`), joins them in the `macos` job and runs `scripts/test-macos-package.sh`
+on the disk image on both runners: it mounts the image, checks the version, the signature,
+that every Mach-O file holds arm64 and x86_64 code for macOS 11 and refers to nothing outside
+macOS and the app, then moves Homebrew's OpenSSL, unixODBC and libtool aside and starts
+`rustpy --version` and `--help` (recording with `DYLD_PRINT_LIBRARIES` that the bundled
+libraries are the ones loaded). The workflow has no Developer ID, so the published app is
+signed ad hoc and not notarised: Gatekeeper blocks the first start of a downloaded copy until
+the user opens it with Control-click › *Open* or allows it in *System Settings › Privacy &
+Security*. Only macOS 15 is tested; the declared minimum, macOS 11, is not.
 
 The app itself has two macOS limitations:
 
@@ -449,7 +482,7 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
    setup executables and MSI installers on native runners, and the Linux tar archives,
    `.deb` and `.rpm` packages (`linux`, on by default), which are published with the release
    when their jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow artifact;
-   `macos=true` attempts the macOS disk image, which is not distributable yet. The
+   `macos=true` builds and tests the macOS disk image, which is published when it passes. The
    AppImage, Flatpak and Microsoft Store jobs stay disabled.
 3. `scripts/build-windows-release.ps1` builds with the static CRT and records the compiler,
    SDK, final LINK invocation, map and library trace. The native evidence producer verifies
@@ -475,7 +508,8 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
    checksums, then publishes. Existing tags and published releases are refused; failures
    may leave a draft for inspection. The Linux packages are included when both Linux jobs
    passed; a failed or unrequested Linux job leaves them out, which the release notes
-   state, and does not gate Windows publication.
+   state, and does not gate Windows publication. The macOS disk image is included in the
+   same way when the `macos` job and both `macos-acceptance` jobs passed.
 
 ## Bundled resource notices
 

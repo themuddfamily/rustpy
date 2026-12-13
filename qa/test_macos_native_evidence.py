@@ -174,6 +174,51 @@ class LinkInventoryTests(unittest.TestCase):
             EVIDENCE.check_link_record(record, linked, link_map, trace, 'a' * 40)
 
 
+class CrateEvidenceTests(unittest.TestCase):
+    def test_crates_published_without_licence_files_use_the_pinned_upstream_texts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home, output = root / 'cargo', root / 'out'
+            name = 'objc2-exception-helper-0.1.1'
+            data = b'objc2 crate'
+            (home / 'registry/cache/index').mkdir(parents=True)
+            with tarfile.open(home / 'registry/cache/index' / (name + '.crate'), 'w:gz') as archive:
+                info = tarfile.TarInfo(name + '/src/try_catch.m')
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            checksum = EVIDENCE.digest(home / 'registry/cache/index' / (name + '.crate'))
+            repo = root / 'repo'
+            (repo / 'texts').mkdir(parents=True)
+            (repo / 'texts/LICENSE.md').write_text('objc2 terms')
+            (repo / 'Cargo.lock').write_text('[[package]]\nname = "objc2-exception-helper"\nversion = "0.1.1"\n'
+                                             f'checksum = "{checksum}"\n')
+            overrides = root / 'overrides.json'
+            entry = {'path': 'texts/LICENSE.md', 'url': 'https://example.invalid/LICENSE.md',
+                     'sha256': EVIDENCE.digest(repo / 'texts/LICENSE.md')}
+            overrides.write_text(json.dumps({'packages': {'objc2-exception-helper@0.1.1': {'files': [entry]}}}))
+            output.mkdir()
+            component = EVIDENCE.cargo_component({'name': 'objc2-exception-helper', 'version': '0.1.1'}, output, home, repo, overrides)
+            self.assertEqual(component['license_files'], ['licenses/objc2-exception-helper-0.1.1/0-LICENSE.md'])
+            self.assertEqual(list(component['source_archives']), ['sources/objc2-exception-helper-0.1.1.crate'])
+            (repo / 'texts/LICENSE.md').write_text('altered terms')
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                EVIDENCE.cargo_component({'name': 'objc2-exception-helper', 'version': '0.1.1'}, root / 'other', home, repo, overrides)
+        self.assertIn('objc2-exception-helper', EVIDENCE.AUDITED_NATIVE)
+
+    def test_provenance_keeps_non_utf8_maps_without_producer_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            link_map, trace = root / 'rustpy.map', root / 'trace.txt'
+            link_map.write_bytes(b'# Object files:\n[  1] ' + str(root / 'target/x.o').encode() + b'\n_sym\xc0\n')
+            trace.write_text(str(root / 'target/x.o') + '\n')
+            path = EVIDENCE.provenance_archive(root / 'p.tar.gz', link_map, trace, {'a': 1}, root / 'repo', root / 'target', root / 'sysroot')
+            with tarfile.open(path) as archive:
+                text = archive.extractfile('link.map').read()
+            self.assertIn(b'$CARGO_TARGET_DIR/x.o', text)
+            self.assertIn(b'\xc0', text)
+            self.assertNotIn(str(root / 'target').encode(), text)
+
+
 class ManifestTests(unittest.TestCase):
     """The packaged universal app is bound to each architecture's link and library build."""
 

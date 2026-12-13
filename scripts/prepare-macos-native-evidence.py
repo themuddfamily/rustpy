@@ -26,8 +26,10 @@ so they are compared by their load commands and section contents. This is a prod
 evidence inventory, not a licence-compatibility decision or a replacement for acceptance.
 """
 import argparse
+import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -57,6 +59,7 @@ MH_EXECUTE = 2
 MH_DYLIB = 6
 ZEROFILL = {0x1, 0xc, 0x12}  # S_ZEROFILL, S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL: no file bytes
 SHA256 = re.compile(r'[0-9a-f]{64}')
+OVERRIDES = ROOT / 'packaging/cargo-license-overrides.json'
 
 
 def load_linux():
@@ -71,6 +74,9 @@ def load_linux():
 LINUX = load_linux()
 digest = LINUX.digest
 command = LINUX.command
+# Crates whose native code only macOS builds compile: objc2-exception-helper's Objective-C
+# shim that catches exceptions (try_catch.m).
+AUDITED_NATIVE = LINUX.AUDITED_NATIVE | {'objc2-exception-helper'}
 
 
 # --- Mach-O -------------------------------------------------------------------------------
@@ -372,7 +378,7 @@ def check_link_record(record, linked_binary, link_map, link_trace, rustc_commit)
 def classify(paths, target_dir, sysroot, sdk, native, packages, copies=None, audited=None):
     """Attribute every linker input; unknown native code stops the producer."""
     copies = copies or {}
-    audited = LINUX.AUDITED_NATIVE if audited is None else audited
+    audited = AUDITED_NATIVE if audited is None else audited
     rust = project = False
     crates = {}
     system = set()
@@ -428,6 +434,63 @@ def classify(paths, target_dir, sysroot, sdk, native, packages, copies=None, aud
     return {'crates': crates, 'system': system, 'libraries': libraries}
 
 
+def provenance_archive(path, link_map, link_trace, record, repo, target, sysroot):
+    """Retain the link map, trace and record without the producer's directory names.
+
+    Like the Linux producer's, but on bytes: ld64's map is not necessarily UTF-8.
+    """
+    replacements = [(str(target), '$CARGO_TARGET_DIR'), (str(sysroot), '$RUST_SYSROOT'), (str(repo), '$WORKSPACE'),
+                    (str(Path(os.environ.get('TMPDIR', '/tmp')).resolve()), '$TASK_TMP'), (str(Path.home()), '$USER_HOME')]
+    replacements.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+    def clean(data):
+        for old, new in replacements:
+            data = data.replace(old.encode(), new.encode())
+        return data
+    files = {'link.map': clean(Path(link_map).read_bytes()), 'link.trace': clean(Path(link_trace).read_bytes()),
+             'link-record.json': clean(json.dumps(record, indent=2).encode())}
+    with Path(path).open('wb') as destination, gzip.GzipFile(fileobj=destination, mode='wb', mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode='w') as archive:
+            for name, data in sorted(files.items()):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = 0o644
+                archive.addfile(info, io.BytesIO(data))
+    return Path(path)
+
+
+def cargo_component(package, output, cargo_home, repo=ROOT, overrides=OVERRIDES):
+    """The Linux producer's crate component; for a crate published without its licence files,
+    the upstream texts that the Cargo notices pin (packaging/cargo-license-overrides.json)."""
+    try:
+        return LINUX.cargo_component(package, output, cargo_home, repo)
+    except ValueError as error:
+        if 'contains no licence texts' not in str(error):
+            raise
+    ident = package['name'] + '-' + package['version']
+    pinned = json.loads(Path(overrides).read_text())['packages'].get(package['name'] + '@' + package['version'])
+    if not pinned or not pinned.get('files'):
+        raise ValueError(f'Native crate {ident} has no licence texts in its archive or in the pinned overrides')
+    licenses = []
+    for index, entry in enumerate(pinned['files']):
+        source = Path(repo) / entry['path']
+        if digest(source) != entry['sha256']:
+            raise ValueError(f'Pinned licence text differs from its SHA256: {entry["path"]}')
+        path = output / 'licenses' / ident / f'{index}-{source.name}'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
+        licenses.append(path)
+    archive = output / 'sources' / (ident + '.crate')
+    return LINUX.component(output, 'Cargo native code: ' + package['name'], package['version'], [archive], licenses,
+                           'The complete checksum-verified .crate archive retains the package build.rs and native\n'
+                           'sources. Its licence texts, which the published crate omits, are the upstream files\n'
+                           f'pinned for it in packaging/cargo-license-overrides.json ({pinned["files"][0]["url"]}).\n'
+                           'Extract the archive and rebuild RustPy with its committed Cargo.lock, the recorded\n'
+                           'Rust/compiler toolchain and release flags.\n',
+                           'Modify the retained crate sources, configure a local Cargo patch for this exact package,\n'
+                           'and rebuild/relink RustPy. Preserve the package native build features and target ABI.\n')
+
+
 def inventory(target, proof, native, target_dir, repo=ROOT):
     data = pins()
     arch = TARGETS[target]
@@ -454,7 +517,9 @@ def inventory(target, proof, native, target_dir, repo=ROOT):
     check_minimum(executable, data['deployment_target'], 'rustpy')
     sysroot = Path(command(['rustc', '--print', 'sysroot'])).resolve()
     sdk = Path(command(['xcrun', '--sdk', 'macosx', '--show-sdk-path'])).resolve()
-    paths = map_inputs(link_map.read_text()) | trace_inputs(link_trace.read_text())
+    # ld64's map lists symbol names that need not be UTF-8.
+    paths = (map_inputs(link_map.read_text(encoding='utf-8', errors='replace'))
+             | trace_inputs(link_trace.read_text(encoding='utf-8', errors='replace')))
     found = classify(paths, target_dir, sysroot, sdk, native, LINUX.cargo_packages(repo),
                      LINUX.retained_inputs(record, proof))
     if not found['libraries'] <= bundled:
@@ -474,11 +539,8 @@ def inventory(target, proof, native, target_dir, repo=ROOT):
         destination = copy / path.relative_to(sysroot)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
-    scratch = proof / 'provenance'
-    shutil.rmtree(scratch, ignore_errors=True)
-    archive = LINUX.provenance_archive(scratch, link_map, link_trace, record, Path(repo).resolve(), target_dir, sysroot)
-    archive.replace(proof / 'link-provenance.tar.gz')
-    shutil.rmtree(scratch)
+    provenance_archive(proof / 'link-provenance.tar.gz', link_map, link_trace, record,
+                       Path(repo).resolve(), target_dir, sysroot)
     result = {'producer': 'prepare-macos-native-evidence.py', 'target': target, 'arch': arch,
               'linked_binary_sha256': record['linked_binary_sha256'],
               'rustc': {'release': rust['release'], 'commit': rust['commit-hash']},
@@ -593,7 +655,7 @@ def manifest(binary, runtime_root, evidence_directories, output, repo=ROOT, sour
     cargo_home = Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo'))
     for name, version in crates:
         if name not in LINUX.RETAINED_NATIVE:
-            static.append(LINUX.cargo_component({'name': name, 'version': version}, output, cargo_home, Path(repo)))
+            static.append(cargo_component({'name': name, 'version': version}, output, cargo_home, Path(repo)))
     provenance = {}
     for item in ordered:
         path = output / 'provenance' / f'{item["inventory"]["target"]}-native-build-record.json'
