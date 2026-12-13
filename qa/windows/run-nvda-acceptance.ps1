@@ -457,6 +457,7 @@ $UiaProps = @(
     [System.Windows.Automation.AutomationElement]::IsEnabledProperty,
     [System.Windows.Automation.AutomationElement]::IsOffscreenProperty,
     [System.Windows.Automation.AutomationElement]::HelpTextProperty,
+    [System.Windows.Automation.AutomationElement]::BoundingRectangleProperty,
     [System.Windows.Automation.AutomationElement]::AcceleratorKeyProperty,
     [System.Windows.Automation.AutomationElement]::AccessKeyProperty,
     [System.Windows.Automation.TogglePattern]::ToggleStateProperty,
@@ -495,6 +496,8 @@ function Describe-Element($El, [switch]$Cache) {
             $V = Cached $El ([System.Windows.Automation.ValuePattern]::ValueProperty); if ($null -ne $V) { $D.value = "$V" }
             $S = Cached $El ([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty); if ($null -ne $S) { $D.selected = [bool]$S }
             $R = Cached $El ([System.Windows.Automation.RangeValuePattern]::ValueProperty); if ($null -ne $R) { $D.range = "$R" }
+            $B = Cached $El ([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty) $false
+            if ($B -and -not $B.IsEmpty) { $D.rect = '{0},{1} {2}x{3}' -f [int]$B.X, [int]$B.Y, [int]$B.Width, [int]$B.Height }
         } else {
             $C = $El.Current
             $D.role = $C.ControlType.ProgrammaticName -replace '^ControlType\.', ''
@@ -521,6 +524,7 @@ function Format-Node($D) {
     if ($D.Contains('value') -and $D.value) { $V = $D.value; if ($V.Length -gt 60) { $V = $V.Substring(0, 60) + '...' }; $Flags += "value='$($V -replace "`r?`n", '\n')'" }
     if ($D.Contains('range')) { $Flags += "range=$($D.range)" }
     if ($D.shortcut) { $Flags += "shortcut=$($D.shortcut)" }
+    if ($D.Contains('rect')) { $Flags += "@$($D.rect)" }
     if ($D.help) { $H = $D.help; if ($H.Length -gt 60) { $H = $H.Substring(0, 60) + '...' }; $Flags += "help='$H'" }
     return "[$($D.role)] '$($D.name)' $($Flags -join ' ')".TrimEnd()
 }
@@ -548,7 +552,7 @@ function Dump-Uia([string]$Label, [uint32[]]$Pids) {
             $Lines.Add(('  ' * $Depth) + (Format-Node $D))
             $Here2 = if ($D.name) { "$Path > [$($D.role)] '$($D.name)'" } else { "$Path > [$($D.role)]" }
             if (-not $D.name.Trim() -and -not $D.offscreen -and ($D.focusable -or $Interactive -contains $D.role)) {
-                $Unnamed.Add([ordered]@{ dump = $Label; role = $D.role; focusable = $D.focusable; enabled = $D.enabled; id = $D.id; path = (Clean-Text $Path); value = "$($D.value)" })
+                $Unnamed.Add([ordered]@{ dump = $Label; role = $D.role; focusable = $D.focusable; enabled = $D.enabled; id = $D.id; path = (Clean-Text $Path); value = "$($D.value)"; rect = "$($D.rect)" })
             }
             $Kids = @()
             try { $Kids = @($El.CachedChildren) } catch {}

@@ -131,6 +131,8 @@ jobs:
         env:
           RESULTS: ${{ runner.temp }}\nvda-results
           GALLIUM_DRIVER: llvmpipe
+          # x64 emulation on ARM64 does not run llvmpipe's 256-bit (AVX) code paths.
+          LP_NATIVE_VECTOR_WIDTH: ${{ matrix.runner == 'windows-11-arm' && '128' || '' }}
         run: |
           echo Build under test: ${{ steps.build.outputs.description }}
           call qa\windows\run-nvda-acceptance.bat -RustPy "${{ steps.app.outputs.dir }}" -OutputDir "%RESULTS%"
