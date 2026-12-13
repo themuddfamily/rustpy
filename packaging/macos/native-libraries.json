@@ -1,0 +1,24 @@
+{
+  "comment": "Shared libraries that RustPy.app carries in Contents/Frameworks, built from these upstream sources by packaging/macos/build-native-libraries.sh. After a change, regenerate packaging/NOTICE-macos-bundled-libraries.txt (scripts/prepare-macos-native-evidence.py notice) and run packaging/update-notices.py.",
+  "deployment_target": "11.0",
+  "libraries": [
+    {
+      "name": "OpenSSL",
+      "version": "3.5.10",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+      "directory": "openssl-3.5.10",
+      "license_files": ["LICENSE.txt"],
+      "dylibs": ["libcrypto.3.dylib", "libssl.3.dylib"]
+    },
+    {
+      "name": "unixODBC",
+      "version": "2.3.14",
+      "url": "https://www.unixodbc.org/unixODBC-2.3.14.tar.gz",
+      "sha256": "4e2814de3e01fc30b0b9f75e83bb5aba91ab0384ee951286504bb70205524771",
+      "directory": "unixODBC-2.3.14",
+      "license_files": ["COPYING", "libltdl/COPYING.LIB"],
+      "dylibs": ["libodbc.2.dylib"]
+    }
+  ]
+}

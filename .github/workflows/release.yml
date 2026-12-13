@@ -19,7 +19,7 @@ on:
         type: boolean
         default: true
       macos:
-        description: Build the macOS disk image (not yet distributable, see packaging/README.md)
+        description: Build and test the universal macOS disk image; published when publishing
         type: boolean
         default: false
       windows:
@@ -428,28 +428,143 @@ jobs:
           name: msixbundle
           path: target/msix/*.msixbundle
           if-no-files-found: error
-  macos:
+  # macOS: each architecture is built on a Mac of that architecture, together with the
+  # OpenSSL and unixODBC libraries the app carries (built from pinned upstream sources, so
+  # neither Homebrew nor a newer macOS is needed), and linked through the recorder. The
+  # macos job joins both into the universal app and disk image and stages the licence
+  # evidence bound to them; macos-acceptance tests the disk image on both architectures.
+  macos-build:
     if: ${{ inputs.macos }}
-    runs-on: macos-15
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
       - name: Fetch packaging source archives
         shell: bash
         run: |
           cargo fetch --locked
           cargo fetch --locked --manifest-path qa/Cargo.toml
           cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
-      - name: unixODBC
+      # build-native-libraries.sh checks a restored copy against its build record and this
+      # recipe before reusing it.
+      - name: Restore the bundled native libraries
+        uses: actions/cache@v6
+        with:
+          path: target/macos-native/${{ matrix.target }}
+          key: macos-native-${{ matrix.target }}-${{ hashFiles('packaging/macos/build-native-libraries.sh', 'packaging/macos/native-libraries.json') }}
+      - name: Release executable with retained link evidence
+        run: scripts/build-macos-release.sh '${{ matrix.target }}'
+      - name: Retain the executable and its link evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: link-evidence-macos-${{ matrix.target }}
+          path: target/macos-evidence/${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 7
+  macos:
+    needs: macos-build
+    if: ${{ inputs.macos }}
+    timeout-minutes: 60
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch packaging source archives
+        shell: bash
         run: |
-          brew install unixodbc
-          echo "LIBRARY_PATH=$(brew --prefix)/lib" >> "$GITHUB_ENV"
-      - name: Universal bundle and DMG
-        run: packaging/macos/build-app.sh --universal
-      # Signing/notary credentials are injected only by an authorized release operator.
-      - run: cd target/macos && shasum -a 256 *.dmg > SHA256SUMS
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path qa/Cargo.toml
+          cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          name: link-evidence-macos-aarch64-apple-darwin
+          path: target/macos-evidence/aarch64-apple-darwin
+      - uses: actions/download-artifact@v8
+        with:
+          name: link-evidence-macos-x86_64-apple-darwin
+          path: target/macos-evidence/x86_64-apple-darwin
+      # Packages the linked executables unchanged (lipo), so nothing is compiled here.
+      - name: Universal app, disk image and licence evidence
+        run: packaging/macos/build-app.sh --universal --no-build
+      - name: Collect the macOS disk image
+        run: |
+          mkdir -p target/macos-assets target/macos-licenses
+          mv target/macos/*-native-licenses.zip target/macos-licenses/
+          mv target/macos/*.dmg target/macos-assets/
+          python3 scripts/release-checksums.py target/macos-assets target/macos-licenses --output target/macos-SHA256SUMS
+          cat target/macos-SHA256SUMS
+          ls -l target/macos-assets target/macos-licenses
+      - name: Retain the candidate disk image
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-universal
+          path: target/macos-assets
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain the licence evidence for the disk image
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-native-licenses-universal
+          path: target/macos-licenses
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain the runtime manifest
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-evidence-macos-universal
+          path: target/macos-evidence/package-universal/runtime-manifest.json
+          retention-days: 7
+          if-no-files-found: warn
+  macos-acceptance:
+    needs: macos
+    if: ${{ inputs.macos }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-universal
+          path: target/macos-assets
+      - name: Disk image acceptance
+        run: |
+          echo "RUSTPY_PACKAGE_ACCEPTANCE_DIR=$RUNNER_TEMP/rustpy-package-acceptance" >> "$GITHUB_ENV"
+          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" \
+            scripts/test-macos-package.sh target/macos-assets/RustPy-*-universal.dmg
+      - name: Retain package acceptance
+        if: ${{ always() && env.RUSTPY_PACKAGE_ACCEPTANCE_DIR != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-acceptance-macos-${{ matrix.arch }}
+          path: ${{ env.RUSTPY_PACKAGE_ACCEPTANCE_DIR }}
+          retention-days: 7
+          if-no-files-found: warn
   sandbox-packages:
     if: ${{ inputs.sandbox_packages }}
     timeout-minutes: 150
@@ -503,15 +618,16 @@ jobs:
     # `package` runs after a skipped `build-binary` when the binary is reused; without an
     # explicit status check a skipped ancestor would skip this job too.
     if: ${{ !cancelled() && inputs.publish && needs.package.result == 'success' }}
-    needs: [package, linux]
+    needs: [package, linux, macos, macos-acceptance]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
-      # The Linux packages join the release when both Linux jobs ran and passed; otherwise
-      # they are left out and named in the notes, without holding back the Windows
-      # packages. The macOS disk image is not distributable yet and is never published.
+      # The Linux packages join the release when both Linux jobs ran and passed, the macOS
+      # disk image when it was built and passed acceptance on both architectures; otherwise
+      # they are left out and named in the notes, without holding back the Windows packages.
       RELEASE_LINUX: ${{ needs.linux.result == 'success' }}
+      RELEASE_MACOS: ${{ needs.macos.result == 'success' && needs.macos-acceptance.result == 'success' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -526,6 +642,12 @@ jobs:
         if: ${{ needs.linux.result == 'success' }}
         with:
           pattern: linux-*
+          path: target/release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.macos.result == 'success' && needs.macos-acceptance.result == 'success' }}
+        with:
+          pattern: macos-*
           path: target/release-assets
           merge-multiple: true
       - name: Prepare version and checksums
@@ -551,7 +673,7 @@ jobs:
           set -euo pipefail
           bash scripts/release-notes.sh "$RELEASE_TAG" > target/release-notes.md
           platforms=()
-          missing=('Microsoft Store' macOS)
+          missing=('Microsoft Store')
           {
             echo
             echo 'Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers.'
@@ -561,11 +683,20 @@ jobs:
             else
               missing+=(Linux)
             fi
+            if [ "$RELEASE_MACOS" = true ]; then
+              platforms+=(macos)
+              echo 'The macOS package is one disk image for Apple silicon and Intel Macs with macOS 11 or newer; the app carries the OpenSSL and unixODBC libraries it needs. It is signed ad hoc, not with an Apple Developer ID, and not notarised: Gatekeeper blocks the first start of a downloaded copy, so open it from Finder with Control-click > Open, or allow it under System Settings > Privacy & Security.'
+            else
+              missing+=(macOS)
+            fi
             echo 'Every package carries LICENSE and THIRD-PARTY-NOTICES.txt. The corresponding source and licence evidence of each build is the asset whose name ends in -native-licenses.zip beside its package. SHA256SUMS contains the download checksums.'
             echo
             echo 'Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures.'
             if [ "$RELEASE_LINUX" = true ]; then
               echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package, installing and removing the .deb on Ubuntu 24.04, and installing and removing the .rpm with dnf in a Fedora container.'
+            fi
+            if [ "$RELEASE_MACOS" = true ]; then
+              echo 'Automated macOS checks cover the disk image layout, the code signature, both architectures of every executable file, that it loads only macOS system libraries and its own, and command-line startup on macOS 15 on Apple silicon and Intel without Homebrew libraries. Older macOS versions have not been tested.'
             fi
             echo "The packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Not included: $(IFS=,; echo "${missing[*]}" | sed 's/,/, /g') packages."
           } >> target/release-notes.md
