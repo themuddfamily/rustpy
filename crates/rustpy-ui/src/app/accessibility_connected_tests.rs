@@ -294,3 +294,30 @@ fn go_to_line_and_settings_search_fields_have_accessible_names() {
         "Settings field names: {names:?}"
     );
 }
+
+#[test]
+fn navigation_bar_keyboard_owner_has_an_accessible_name() {
+    let (_root, mut app, ctx) = fixture();
+    let mut named = false;
+    for step in 0..3 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.1 + step as f64 * 0.02),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| app.navigation_bar(ui),
+        );
+        named = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Navigation Bar"));
+        output.drop_without_applying_deltas();
+    }
+    assert!(named, "the navigation bar's keyboard owner has no name");
+}
