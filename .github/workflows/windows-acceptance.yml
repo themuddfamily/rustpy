@@ -10,7 +10,7 @@ on:
         description: Run id whose Windows artifact to test (CI test package or release workflow package); empty = the latest release
         default: ''
       arm64:
-        description: Also run on windows-11-arm
+        description: Also run on windows-11-arm (the x64 package under emulation)
         type: boolean
         default: true
   push:
@@ -30,10 +30,13 @@ jobs:
           - runner: windows-2025
             arch: x86_64
             target: x86_64-pc-windows-msvc
+          # Hosted Windows ARM64 runners have no OpenGL 2 driver and Mesa publishes no Windows
+          # arm64 build, so this leg runs the x64 package under Windows 11's x64 emulation: it
+          # checks the GUI and NVDA on Windows 11 ARM64, not the native arm64 binary.
           - runner: windows-11-arm
-            arch: arm64
-            target: aarch64-pc-windows-msvc
-    name: GUI and NVDA (${{ matrix.runner }})
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+    name: GUI and NVDA (${{ matrix.runner }}, ${{ matrix.arch }} build)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -43,7 +46,7 @@ jobs:
         env:
           ARM64: ${{ github.event_name != 'workflow_dispatch' || inputs.arm64 }}
         run: |
-          $run = ('${{ matrix.arch }}' -ne 'arm64') -or ($env:ARM64 -eq 'true')
+          $run = ('${{ matrix.runner }}' -ne 'windows-11-arm') -or ($env:ARM64 -eq 'true')
           "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - if: steps.gate.outputs.run == 'true'
         uses: actions/checkout@v7
@@ -86,9 +89,8 @@ jobs:
           "dir=$dir" >> $env:GITHUB_OUTPUT
           Get-ChildItem -Recurse $dir | Select-Object -First 20 FullName, Length | Format-Table -AutoSize
       # Hosted runners have no OpenGL 2 driver (only "GDI Generic" OpenGL 1.1), which RustPy's
-      # renderer needs. Runner only: on x64 Mesa's llvmpipe opengl32.dll is placed beside
-      # rustpy.exe (an app-local copy); on arm64 Microsoft's OpenGL-over-D3D12 compatibility pack
-      # is installed on the disposable runner. On a PC the graphics driver provides OpenGL.
+      # renderer needs. Runner only: Mesa's llvmpipe opengl32.dll is placed beside rustpy.exe
+      # (an app-local copy; nothing is installed). On a PC the graphics driver provides OpenGL.
       - name: Software OpenGL beside rustpy.exe (hosted runner only)
         if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
         id: app
@@ -97,7 +99,7 @@ jobs:
           BUILD: ${{ steps.build.outputs.dir }}
           MESA_VERSION: 26.3.1
           MESA_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
-          MESA_ARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+          MESA_ARCH: x64
         run: |
           $ErrorActionPreference = 'Stop'
           $app = Join-Path $env:RUNNER_TEMP 'app-under-test'
@@ -111,14 +113,6 @@ jobs:
           }
           $exe = Get-ChildItem -Recurse $app -Filter rustpy.exe | Select-Object -First 1
           "dir=$($exe.Directory.FullName)" >> $env:GITHUB_OUTPUT
-          if ($env:MESA_ARCH -eq 'arm64') {
-            # Mesa publishes no Windows arm64 build: use Microsoft's OpenCL, OpenGL and Vulkan
-            # Compatibility Pack (OpenGL over Direct3D 12) from the Microsoft Store instead.
-            winget install --id 9NQPSL29BFFF --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
-            Write-Host "winget exit code $LASTEXITCODE"
-            Get-AppxPackage *D3DMappingLayers* | Format-List Name, Version, InstallLocation
-            exit 0
-          }
           $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
           $url = "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA_VERSION/mesa3d-$env:MESA_VERSION-release-msvc.7z"
           Invoke-WebRequest $url -OutFile $archive
@@ -144,7 +138,7 @@ jobs:
         if: always() && steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: windows-acceptance-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: windows-acceptance-${{ matrix.runner }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nvda-results/*.zip
           if-no-files-found: warn
           retention-days: 30

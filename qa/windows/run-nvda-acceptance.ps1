@@ -470,7 +470,8 @@ $Interactive = @('Button', 'CheckBox', 'ComboBox', 'Edit', 'Hyperlink', 'ListIte
 function Cached($El, $Prop, [bool]$IgnoreDefault = $true) {
     try {
         $V = $El.GetCachedPropertyValue($Prop, $IgnoreDefault)
-        if ($V -eq [System.Windows.Automation.AutomationElement]::NotSupported) { return $null }
+        # ReferenceEquals: PowerShell's -eq would convert NotSupported to $true when $V is a Boolean.
+        if ([object]::ReferenceEquals($V, [System.Windows.Automation.AutomationElement]::NotSupported)) { return $null }
         return $V
     } catch { return $null }
 }
@@ -1003,7 +1004,7 @@ try {
     if (-not $Fg) { $script:Aborted = 'RustPy window not in the foreground' }
     Start-Sleep -Seconds 2
 
-    Stop-At -Label 'startup: NVDA announces the RustPy window' -Expect @('rustpy|main\.py|source editor') -Settle 1 -Timeout 20 -Shot 'b-01-startup' | Out-Null
+    Stop-At -Label 'startup: NVDA announces the RustPy window and the focused editor' -Expect @('rustpy.*window', 'source editor: main\.py') -Settle 1 -Timeout 20 -Shot 'b-01-startup' | Out-Null
     $Main = Dump-Uia 'b-main-window' (Ide-Pids $Proc.Id)
     $Results.uia_main = [ordered]@{ nodes = $Main.Count; roles = $Main.Roles }
     Check 'B' ($Main.Count -gt 20) 'UI Automation exposes the main window tree' "$($Main.Count) elements; roles: $((($Main.Roles.Keys | Sort-Object) | ForEach-Object { "$_=$($Main.Roles[$_])" }) -join ', ')"
@@ -1017,7 +1018,7 @@ try {
     }
 
     # Editor.
-    Stop-At -Label 'Escape focuses the editor (name spoken)' -Keys @('Escape') -Expect @('source editor: main\.py') -Focus @{ name = 'source editor: main\.py' } | Out-Null
+    Stop-At -Label 'Escape keeps the keyboard in the editor' -Keys @('Escape') -Focus @{ name = 'source editor: main\.py' } | Out-Null
     Stop-At -Label 'editor: Down reads the next line' -Keys @('ctrl+Home', 'Down') -Expect @('return') | Out-Null
     Stop-At -Label 'editor: Up reads the previous line' -Keys @('Up') -Expect @('def greet') | Out-Null
     Stop-At -Label 'editor: typed characters are echoed' -Keys @('ctrl+End', 'Return') -Text 'x = 1' -Expect @('^x$|\bx\b', '^1$|\b1\b') -Info | Out-Null
