@@ -125,16 +125,20 @@ jobs:
           if (-not @($dlls | Where-Object Name -eq 'opengl32.dll').Count) { throw "no opengl32.dll for $env:MESA_ARCH in Mesa $env:MESA_VERSION" }
           $dlls | Copy-Item -Destination $exe.Directory.FullName
           Write-Host "Mesa $env:MESA_VERSION ($env:MESA_ARCH): $($dlls.Name -join ', ') beside $($exe.FullName)"
-      # The Windows 11 ARM64 image shows Windows' first sign-in "Choose privacy settings for your
-      # device" window, which keeps the foreground. Disposable runner only: close it.
-      - name: Close windows that hold the foreground (hosted runner only)
+      # The Windows 11 image shows Windows' "Choose privacy settings for your device" window about
+      # a minute after sign-in, and it takes the foreground. Disposable runner only: turn the
+      # privacy experience off by policy and close its window if it is already open.
+      - name: Keep the first sign-in privacy window away (hosted runner only)
         if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
         shell: pwsh
         run: |
-          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "window: $($_.ProcessName) '$($_.MainWindowTitle)'" }
-          Get-Process | Where-Object { $_.MainWindowTitle -match 'Microsoft account|privacy settings' } | ForEach-Object {
-            Write-Host "closing $($_.ProcessName) '$($_.MainWindowTitle)'"
-            Stop-Process -Id $_.Id -Force
+          New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' DisablePrivacyExperience 1 -Type DWord
+          New-Item -Force 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' | Out-Null
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' ScoobeSystemSettingEnabled 0 -Type DWord
+          Get-Process -Name UserOOBEBroker, WWAHost, CloudExperienceHostBroker -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "stopping $($_.ProcessName) '$($_.MainWindowTitle)'"
+            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
           }
       - name: Run the acceptance script (Windows PowerShell 5.1, through the .bat wrapper)
         if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
