@@ -130,9 +130,9 @@ jobs:
         shell: cmd
         env:
           RESULTS: ${{ runner.temp }}\nvda-results
-          GALLIUM_DRIVER: llvmpipe
-          # x64 emulation on ARM64 does not run llvmpipe's 256-bit (AVX) code paths.
-          LP_NATIVE_VECTOR_WIDTH: ${{ matrix.runner == 'windows-11-arm' && '128' || '' }}
+          # llvmpipe's JIT code fails under x64 emulation on ARM64 (illegal instruction); the
+          # ARM64 leg draws with softpipe, Mesa's non-JIT rasterizer.
+          GALLIUM_DRIVER: ${{ matrix.runner == 'windows-11-arm' && 'softpipe' || 'llvmpipe' }}
         run: |
           echo Build under test: ${{ steps.build.outputs.description }}
           call qa\windows\run-nvda-acceptance.bat -RustPy "${{ steps.app.outputs.dir }}" -OutputDir "%RESULTS%"

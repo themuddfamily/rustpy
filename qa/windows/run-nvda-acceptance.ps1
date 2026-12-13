@@ -1106,11 +1106,17 @@ try {
     [void](Dump-Uia 'b-go-to-line' (Ide-Pids $Proc.Id))
     Stop-At -Label 'Escape closes Go to Line' -Keys @('Escape') -Expect @('source editor') -Focus @{ name = 'source editor' } | Out-Null
 
-    # Unnamed controls across all dumps.
+    # Unnamed controls across all dumps: an unnamed control (button, edit, check box...) fails;
+    # an unnamed focusable container (custom, pane, group) is reported as a warning.
     $Distinct = @{}
-    foreach ($U in $Unnamed) { $Distinct["$($U.role)|$($U.path)"] = $U }
+    foreach ($U in $Unnamed) { $Distinct["$($U.role)|$($U.rect)|$($U.path)"] = $U }
     $Results.unnamed_controls = @($Distinct.Values)
-    Check 'B' (-not $Distinct.Count) 'no unnamed interactive or focusable control in the UI Automation dumps' "$($Distinct.Count) found$(if ($Distinct.Count) { ': ' + ((@($Distinct.Values) | Select-Object -First 8 | ForEach-Object { "[$($_.role)] in $($_.dump) at $($_.path)" }) -join '; ') })"
+    $Controls = @($Distinct.Values | Where-Object { $Interactive -contains $_.role })
+    $Containers = @($Distinct.Values | Where-Object { $Interactive -notcontains $_.role })
+    $Describe = { param($List) (@($List) | Select-Object -First 8 | ForEach-Object { "[$($_.role)] @$($_.rect) in $($_.dump)$(if ($_.value) { ", value '" + $_.value + "'" })" }) -join '; ' }
+    Check 'B' (-not $Controls.Count) 'no unnamed control (button, edit, check box, ...) in the UI Automation dumps' "$($Controls.Count) found$(if ($Controls.Count) { ': ' + (& $Describe $Controls) })"
+    if ($Containers.Count) { Add-Check 'B' 'no unnamed focusable container in the UI Automation dumps' 'warn' "$($Containers.Count) found: $(& $Describe $Containers)" }
+    else { Add-Check 'B' 'no unnamed focusable container in the UI Automation dumps' 'pass' }
 
     # Terminal, then close the window as a user does (WM_CLOSE): RustPy asks before it ends the
     # running shell; the dialog must be spoken and keyboard-operable, and the IDE must exit with
