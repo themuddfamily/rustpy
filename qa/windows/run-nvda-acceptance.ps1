@@ -604,8 +604,21 @@ function Start-Ide([string]$Name, [string[]]$Extra, [hashtable]$Env) {
     $Info.EnvironmentVariables['RUSTPY_TRUST_ALL'] = '1'
     $Info.EnvironmentVariables['RUSTPY_NO_STARTUP_TIPS'] = '1'
     if ($Env) { foreach ($K in $Env.Keys) { $Info.EnvironmentVariables[$K] = $Env[$K] } }
+    # RustPy's console output (its --verbose log) goes to files, not to this window.
+    $Info.RedirectStandardOutput = $true
+    $Info.RedirectStandardError = $true
     $script:SeenDescendants = @{}
-    return [System.Diagnostics.Process]::Start($Info)
+    $P = [System.Diagnostics.Process]::Start($Info)
+    foreach ($Stream in @(@($P.StandardOutput, 'stdout'), @($P.StandardError, 'stderr'))) {
+        $File = [IO.File]::Create((Join-Path $Work "$($Stream[1])-$Name.txt"))
+        $script:Pipes += ,@($Stream[0].BaseStream.CopyToAsync($File), $File)
+    }
+    return $P
+}
+$script:Pipes = @()
+function Close-Pipes {
+    foreach ($Pipe in $script:Pipes) { try { [void]$Pipe[0].Wait(3000) } catch {}; try { $Pipe[1].Dispose() } catch {} }
+    $script:Pipes = @()
 }
 function Wait-Window([System.Diagnostics.Process]$Proc, [int]$Seconds) {
     $Deadline = (Get-Date).AddSeconds($Seconds)
@@ -620,6 +633,9 @@ function Wait-Window([System.Diagnostics.Process]$Proc, [int]$Seconds) {
     return [IntPtr]::Zero
 }
 function Copy-Log([string]$Name) {
+    Close-Pipes
+    $Err = Join-Path $Work "stderr-$Name.txt"
+    if ((Test-Path -LiteralPath $Err) -and (Get-Item -LiteralPath $Err).Length) { Write-Utf8 (Join-Path $Bundle "rustpy-$Name-console.txt") (Read-Shared $Err) }
     $Log = Join-Path $Work "log-$Name\rustpy.log"
     if (Test-Path -LiteralPath $Log) {
         $Text = [IO.File]::ReadAllText($Log)
@@ -630,11 +646,12 @@ function Copy-Log([string]$Name) {
 }
 function Log-Facts([string]$Text, [string]$Part) {
     $Facts = [ordered]@{}
-    $Gl = [regex]::Match($Text, 'GL version: "([^"]*)"')
-    if ($Gl.Success) { $Facts.gl_version = $Gl.Groups[1].Value }
-    $Sh = [regex]::Match($Text, 'Shader version: ([^\r\n]*)')
-    if ($Sh.Success) { $Facts.shader_version = $Sh.Groups[1].Value.Trim() }
-    $Facts.software_rendering = [bool]([regex]::IsMatch($Text, 'software rendering|draws with the CPU', 'IgnoreCase'))
+    foreach ($Key in 'version', 'renderer', 'vendor') {
+        $M = [regex]::Match($Text, "opengl ${Key}: ([^\r\n]*)")
+        if ($M.Success) { $Facts["gl_$Key"] = $M.Groups[1].Value.Trim() }
+    }
+    $Facts.software_rendering_retry = [bool]([regex]::IsMatch($Text, 'restarting with software rendering'))
+    $Facts.no_opengl2 = [bool]([regex]::IsMatch($Text, 'requires opengl 2\.0'))
     $Facts.panics = @([regex]::Matches($Text, '[^\r\n]*panicked at[^\r\n]*') | ForEach-Object { Clean-Text $_.Value })
     $Facts.errors = @([regex]::Matches($Text, '[^\r\n]*\bERROR\b[^\r\n]*') | Select-Object -First 20 | ForEach-Object { Clean-Text $_.Value })
     return $Facts
@@ -938,7 +955,11 @@ try {
     $FactsA = Log-Facts $LogA 'A'
     $Results.part_a_log = $FactsA
     Check 'A' (-not @($FactsA.panics).Count) 'no panic in the RustPy log' (@($FactsA.panics) -join ' | ')
-    Say "Renderer: $($FactsA.gl_version) $(if ($FactsA.software_rendering) { '(software rendering)' })"
+    Say "OpenGL: $($FactsA.gl_version) $($FactsA.gl_renderer) ($($FactsA.gl_vendor))$(if ($FactsA.software_rendering_retry) { '; the GPU context failed first and RustPy retried with software rendering' })"
+    if ($FactsA.no_opengl2) {
+        Say "NOTE: this machine offers no OpenGL 2.0 driver ($($FactsA.gl_renderer) $($FactsA.gl_version)), which RustPy needs to draw its window."
+        Say "      Install or update the graphics driver (a virtual machine or a remote desktop session may not have one)."
+    }
     if (Test-Path -LiteralPath $Trace) {
         Write-Utf8 (Join-Path $Bundle 'part-a-trace-marks.jsonl') ((Get-Content -LiteralPath $Trace | Where-Object { $_ -match '"script_step"|"first_frame"|"startup' }) -join "`n")
     }
@@ -966,7 +987,7 @@ try {
     $Hwnd = Wait-Window $Proc 90
     $script:IdeHwnd = $Hwnd
     Check 'B' ($Hwnd -ne [IntPtr]::Zero) 'the RustPy main window appears' "title '$(Clean-Text ([RustPyNvdaQa.Native]::Title($Hwnd)))'"
-    if ($Hwnd -eq [IntPtr]::Zero) { throw 'RustPy did not open a window' }
+    if ($Hwnd -eq [IntPtr]::Zero) { $Results.part_b_log = Log-Facts (Copy-Log 'b') 'B'; throw 'RustPy did not open a window' }
     # Let the first frames, indexing and the accessibility tree settle.
     Start-Sleep -Seconds 4
     $Fg = Ensure-Foreground
