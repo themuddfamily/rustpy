@@ -1034,6 +1034,7 @@ impl TerminalPanel {
         if blocks_available && self.preferences.show_command_line {
             ui.horizontal(|ui| {
                 let input = ui.text_edit_singleline(&mut self.command);
+                crate::a11y::name(ui.ctx(), input.id, "Terminal command");
                 let mut run = ui.button("Run in terminal").clicked()
                     || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if ui.button("History").clicked() {
