@@ -1,0 +1,103 @@
+name: Windows acceptance
+# Interactive Windows GUI acceptance and the NVDA screen-reader check on GitHub-hosted runners,
+# which run jobs in an interactive desktop session (a real window, UI Automation and NVDA work).
+# Runs qa/windows/run-nvda-acceptance.ps1 through its .bat wrapper under Windows PowerShell 5.1,
+# exactly as the owner runs it on a PC, and uploads the result zip. Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id whose Windows artifact to test (CI test package or release workflow package); empty = the latest release
+        default: ''
+      arm64:
+        description: Also run on windows-11-arm
+        type: boolean
+        default: true
+  push:
+    branches: [release/windows-acceptance]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  nvda:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    name: GUI and NVDA (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Skip arm64 when not requested
+        id: gate
+        shell: pwsh
+        env:
+          ARM64: ${{ github.event_name != 'workflow_dispatch' || inputs.arm64 }}
+        run: |
+          $run = ('${{ matrix.arch }}' -ne 'arm64') -or ($env:ARM64 -eq 'true')
+          "run=$($run.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: qa/windows
+      - name: Fetch the build under test
+        if: steps.gate.outputs.run == 'true'
+        id: build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'build-under-test'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if ($env:RUN_ID) {
+            if ($env:RUN_ID -notmatch '^\d+$') { throw "run_id must be a number" }
+            # The release workflow's package artifact, or CI's x64 test package.
+            $names = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID/artifacts?per_page=100" -q '.artifacts[] | select(.expired == false) | .name'
+            $name = @($names | Where-Object { $_ -eq "windows-$env:TARGET" -or $_ -like "rustpy-test-windows-$env:ARCH-*" }) | Select-Object -First 1
+            if (-not $name) { "found=false" >> $env:GITHUB_OUTPUT; Write-Host "::notice::run $env:RUN_ID has no Windows $env:ARCH artifact"; exit 0 }
+            gh run download $env:RUN_ID -R $env:GITHUB_REPOSITORY -n $name -D $dir
+            if ($LASTEXITCODE) { throw "download of $name failed" }
+            "description=artifact $name of run $env:RUN_ID" >> $env:GITHUB_OUTPUT
+          } else {
+            $tag = gh release view -R $env:GITHUB_REPOSITORY --json tagName -q .tagName
+            gh release download $tag -R $env:GITHUB_REPOSITORY -D $dir -p "rustpy-*-windows-$env:ARCH-portable.zip" -p SHA256SUMS
+            if ($LASTEXITCODE) { throw "release download failed" }
+            $zip = Get-ChildItem $dir -Filter '*-portable.zip' | Select-Object -First 1
+            $want = (Select-String -Path (Join-Path $dir 'SHA256SUMS') -Pattern ([regex]::Escape($zip.Name) + '$')).Line.Split(' ')[0]
+            $have = (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLowerInvariant()
+            if ($want -ne $have) { throw "SHA-256 mismatch for $($zip.Name): $have vs $want" }
+            Remove-Item (Join-Path $dir 'SHA256SUMS')
+            "description=release $tag $($zip.Name)" >> $env:GITHUB_OUTPUT
+          }
+          "found=true" >> $env:GITHUB_OUTPUT
+          "dir=$dir" >> $env:GITHUB_OUTPUT
+          Get-ChildItem -Recurse $dir | Select-Object -First 20 FullName, Length | Format-Table -AutoSize
+      - name: Run the acceptance script (Windows PowerShell 5.1, through the .bat wrapper)
+        if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
+        shell: cmd
+        env:
+          RESULTS: ${{ runner.temp }}\nvda-results
+        run: |
+          echo Build under test: ${{ steps.build.outputs.description }}
+          call qa\windows\run-nvda-acceptance.bat -RustPy "${{ steps.build.outputs.dir }}" -OutputDir "%RESULTS%"
+      - name: Upload the result zip
+        if: always() && steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-acceptance-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nvda-results/*.zip
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,1131 @@
+<#
+RustPy Windows GUI and NVDA screen-reader acceptance.
+
+Run on a normal (non-admin) Windows 10/11 desktop, or double-click
+run-nvda-acceptance.bat next to this file:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\run-nvda-acceptance.ps1
+
+What it does (about five minutes; do not touch the keyboard or mouse while the
+RustPy window is being driven):
+
+  Part A  GUI acceptance. Starts RustPy on a throw-away fixture project with a
+          fresh configuration folder, waits for the window through UI
+          Automation, replays a short tour with RustPy's own --input-script
+          (Find Action, Settings, Go to File, typing, completion, menus, tool
+          windows, terminal), takes a screenshot at each mark, and checks that
+          the IDE exits by itself with code 0 and leaves no child process.
+  Part B  Accessibility. Starts a private, portable NVDA (downloaded from NV
+          Access, SHA-256 pinned, speech set to "silence" and logged to a
+          file), starts RustPy again and moves keyboard focus through a fixed
+          route with real key presses (editor, Project tree, File menu, Find
+          Action, Settings controls, a notification, Go to Line). For every
+          stop it records what NVDA spoke and what UI Automation reports as
+          focused, and dumps the UI Automation tree of the main window and of
+          the dialogs, flagging controls without a name.
+
+Nothing is installed and no administrator rights are needed. An NVDA that is
+already running is never touched: the script refuses to start (use -SkipNvda
+to run the checks without speech). Your own RustPy settings, projects and NVDA
+settings are not read or changed. Work files live in one folder under
+C:\Users\Public (so that screenshots and logs do not show your user name) and
+are deleted at the end, together with the portable NVDA (unless -KeepNvda).
+
+Result: one zip file (default: on your Desktop) holding results.json,
+summary.txt, nvda.log, the UI Automation dumps, screenshots and RustPy's logs.
+Your user name and computer name are replaced in the text files. Send the zip
+back. Exit code: 0 all checks passed, 1 some check failed, 2 the run could not
+be set up, 3 refused because NVDA is already running.
+
+Options:
+  -RustPy <path>       portable zip, folder or rustpy.exe to test (default: the
+                       latest GitHub release's portable zip for this machine,
+                       verified against the release's SHA256SUMS)
+  -OutputDir <dir>     where the result folder and zip go (default: Desktop,
+                       else next to this script)
+  -SkipNvda            no NVDA: run Part A and the UI Automation checks only
+  -KeepNvda            keep the portable NVDA folder (its path is printed)
+  -Audible             let the private NVDA speak with its default voice
+                       instead of the silent synthesizer
+  -NvdaInstaller <exe> use an already downloaded nvda_<version>.exe (its
+                       SHA-256 must match the pinned one)
+#>
+[CmdletBinding()]
+param(
+    [string]$RustPy = '',
+    [string]$OutputDir = '',
+    [switch]$SkipNvda,
+    [switch]$KeepNvda,
+    [switch]$Audible,
+    [string]$NvdaInstaller = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+
+$ScriptVersion = 1
+$Repository = 'themuddfamily/rustpy'
+# The NVDA release this script was verified with (SHA-256 from NV Access's release notes).
+$NvdaVersion = '2026.3.2'
+$NvdaSha256 = 'daf2abfe6f94ba4cb842d39f1a65224a6c6954ad1cb965332d554b70169bd13e'
+$NvdaUrls = @(
+    "https://github.com/nvaccess/nvda/releases/download/release-$NvdaVersion/nvda_$NvdaVersion.exe",
+    "https://download.nvaccess.org/releases/$NvdaVersion/nvda_$NvdaVersion.exe"
+)
+$StepTimeout = 12
+
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Checks = New-Object System.Collections.Generic.List[object]
+$Stops = New-Object System.Collections.Generic.List[object]
+$Summary = New-Object System.Collections.Generic.List[string]
+$Unnamed = New-Object System.Collections.Generic.List[object]
+$Results = [ordered]@{ schema = 1; script_version = $ScriptVersion; started = (Get-Date).ToString('s') }
+$script:Fails = 0
+$script:NvdaProcess = $null
+$script:IdeProcess = $null
+$script:SeenDescendants = @{}
+
+function Say([string]$Line) { $Summary.Add($Line); Write-Host $Line }
+function Add-Check([string]$Part, [string]$Name, [string]$Status, [string]$Detail = '') {
+    $Checks.Add([ordered]@{ part = $Part; name = $Name; status = $Status; detail = (Clean-Text $Detail) })
+    if ($Status -eq 'fail') { $script:Fails++ }
+    $Tag = $Status.ToUpperInvariant().PadRight(5)
+    if ($Detail) { Say "$Tag $Name ($Detail)" } else { Say "$Tag $Name" }
+}
+function Check([string]$Part, [bool]$Ok, [string]$Name, [string]$Detail = '') {
+    if ($Ok) { Add-Check $Part $Name 'pass' $Detail } else { Add-Check $Part $Name 'fail' $Detail }
+}
+
+# Removes what identifies the person or machine from text that goes into the bundle.
+$PrivateValues = @()
+foreach ($Value in @($env:USERPROFILE, $env:USERNAME, $env:COMPUTERNAME, $env:USERDOMAIN)) {
+    if ($Value -and $Value.Length -ge 3) { $PrivateValues += $Value }
+}
+$PrivateValues = @($PrivateValues | Sort-Object Length -Descending)
+function Clean-Text([string]$Text) {
+    if (-not $Text) { return $Text }
+    foreach ($Value in $PrivateValues) {
+        $Replacement = if ($Value -eq $env:USERPROFILE) { '%USERPROFILE%' } elseif ($Value -eq $env:COMPUTERNAME) { '<computer>' } else { '<user>' }
+        $Text = [regex]::Replace($Text, [regex]::Escape($Value), $Replacement, 'IgnoreCase')
+        # The same path as JSON writes it (backslashes doubled).
+        if ($Value.Contains('\')) { $Text = [regex]::Replace($Text, [regex]::Escape($Value.Replace('\', '\\')), $Replacement, 'IgnoreCase') }
+    }
+    return $Text
+}
+function Write-Utf8([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, (Clean-Text $Text), (New-Object Text.UTF8Encoding($false)))
+}
+
+# ---------------------------------------------------------------------------------------------
+# Native helpers: window lookup and activation, real keyboard input (SendInput), DPI.
+# C# 5 syntax: Windows PowerShell 5.1 compiles this with the .NET Framework compiler.
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace RustPyNvdaQa {
+public static class Native {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScan(char ch);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint to, bool doAttach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT rect, int size);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, ref bool value, uint winIni);
+
+    public static void DpiAware() {
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch (Exception) { }
+        try { SetProcessDPIAware(); } catch (Exception) { }
+    }
+    public static string Title(IntPtr hwnd) { StringBuilder b = new StringBuilder(512); GetWindowText(hwnd, b, b.Capacity); return b.ToString(); }
+    public static string ClassOf(IntPtr hwnd) { StringBuilder b = new StringBuilder(256); GetClassName(hwnd, b, b.Capacity); return b.ToString(); }
+    public static uint PidOf(IntPtr hwnd) { uint pid; GetWindowThreadProcessId(hwnd, out pid); return pid; }
+    public static uint ForegroundPid() { IntPtr f = GetForegroundWindow(); return f == IntPtr.Zero ? 0 : PidOf(f); }
+    public static IntPtr[] VisibleWindowsOf(uint[] pids) {
+        List<IntPtr> found = new List<IntPtr>();
+        HashSet<uint> wanted = new HashSet<uint>(pids);
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            if (IsWindowVisible(h) && wanted.Contains(PidOf(h))) found.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+    public static RECT Frame(IntPtr hwnd) {
+        RECT r;
+        if (DwmGetWindowAttribute(hwnd, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(hwnd, out r);
+        return r;
+    }
+    public static bool Activate(IntPtr hwnd) {
+        if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
+        IntPtr fg = GetForegroundWindow();
+        if (fg == hwnd) return true;
+        uint ignored;
+        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out ignored);
+        uint me = GetCurrentThreadId();
+        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        try { BringWindowToTop(hwnd); ShowWindow(hwnd, 5); SetForegroundWindow(hwnd); }
+        finally { if (attached) AttachThreadInput(me, fgThread, false); }
+        return GetForegroundWindow() == hwnd;
+    }
+    public static bool ScreenReaderFlag() { bool on = false; SystemParametersInfo(0x0046, 0, ref on, 0); return on; }
+
+    static INPUT Key(ushort vk, bool up) {
+        INPUT i = new INPUT();
+        i.type = 1;
+        i.u.ki.wVk = vk;
+        i.u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+        uint flags = up ? 2u : 0u;
+        if ((vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B) flags |= 1u;
+        i.u.ki.dwFlags = flags;
+        return i;
+    }
+    static ushort Vk(string name) {
+        string n = name.ToLowerInvariant();
+        switch (n) {
+            case "ctrl": case "control": return 0x11;
+            case "alt": return 0x12;
+            case "shift": return 0x10;
+            case "tab": return 0x09;
+            case "enter": case "return": return 0x0D;
+            case "escape": case "esc": return 0x1B;
+            case "space": return 0x20;
+            case "backspace": return 0x08;
+            case "pageup": return 0x21;
+            case "pagedown": return 0x22;
+            case "end": return 0x23;
+            case "home": return 0x24;
+            case "left": return 0x25;
+            case "up": return 0x26;
+            case "right": return 0x27;
+            case "down": return 0x28;
+            case "insert": return 0x2D;
+            case "delete": return 0x2E;
+        }
+        if (n.Length == 1 && n[0] >= 'a' && n[0] <= 'z') return (ushort)(0x41 + n[0] - 'a');
+        if (n.Length == 1 && n[0] >= '0' && n[0] <= '9') return (ushort)(0x30 + n[0] - '0');
+        if (n.Length >= 2 && n[0] == 'f') { int f; if (int.TryParse(n.Substring(1), out f) && f >= 1 && f <= 24) return (ushort)(0x6F + f); }
+        throw new ArgumentException("unknown key name: " + name);
+    }
+    // "ctrl+alt+s", "shift+Tab", "Escape": modifiers down, key down/up, modifiers up.
+    public static void Chord(string spec) {
+        string[] parts = spec.Split('+');
+        List<INPUT> seq = new List<INPUT>();
+        ushort[] vks = new ushort[parts.Length];
+        for (int i = 0; i < parts.Length; i++) vks[i] = Vk(parts[i].Trim());
+        for (int i = 0; i < vks.Length; i++) seq.Add(Key(vks[i], false));
+        for (int i = vks.Length - 1; i >= 0; i--) seq.Add(Key(vks[i], true));
+        SendInput((uint)seq.Count, seq.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+    }
+    // Text through the keyboard layout (VkKeyScan), Unicode packets for the rest.
+    public static void Text(string text) {
+        foreach (char c in text) {
+            List<INPUT> seq = new List<INPUT>();
+            short scan = VkKeyScan(c);
+            int shiftState = scan == -1 ? -1 : (scan >> 8) & 0xFF;
+            if (scan != -1 && (shiftState & 6) == 0) {
+                ushort vk = (ushort)(scan & 0xFF);
+                if ((shiftState & 1) != 0) seq.Add(Key(0x10, false));
+                seq.Add(Key(vk, false));
+                seq.Add(Key(vk, true));
+                if ((shiftState & 1) != 0) seq.Add(Key(0x10, true));
+            } else {
+                INPUT down = new INPUT(); down.type = 1; down.u.ki.wScan = c; down.u.ki.dwFlags = 4;
+                INPUT up = new INPUT(); up.type = 1; up.u.ki.wScan = c; up.u.ki.dwFlags = 6;
+                seq.Add(down); seq.Add(up);
+            }
+            SendInput((uint)seq.Count, seq.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+            System.Threading.Thread.Sleep(40);
+        }
+    }
+}
+}
+'@
+[RustPyNvdaQa.Native]::DpiAware()
+
+# ---------------------------------------------------------------------------------------------
+# Folders.
+$PublicRoot = if ($env:PUBLIC -and (Test-Path -LiteralPath $env:PUBLIC)) { $env:PUBLIC } else { Join-Path $env:LOCALAPPDATA 'Temp' }
+$Work = Join-Path $PublicRoot "rustpy-nvda-acceptance-$Stamp-$PID"
+try { New-Item -ItemType Directory -Force -Path $Work | Out-Null } catch {
+    $Work = Join-Path ([IO.Path]::GetTempPath()) "rustpy-nvda-acceptance-$Stamp-$PID"
+    New-Item -ItemType Directory -Force -Path $Work | Out-Null
+}
+if (-not $OutputDir) {
+    $Desktop = [Environment]::GetFolderPath('Desktop')
+    $OutputDir = if ($Desktop -and (Test-Path -LiteralPath $Desktop)) { $Desktop } else { $Here }
+}
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+$Bundle = Join-Path $OutputDir "rustpy-nvda-acceptance-$Stamp"
+New-Item -ItemType Directory -Force -Path $Bundle | Out-Null
+$Shots = Join-Path $Bundle 'screenshots'
+New-Item -ItemType Directory -Force -Path $Shots | Out-Null
+
+Say "RustPy Windows GUI and NVDA acceptance (script version $ScriptVersion)  $(Get-Date -Format s)"
+Say "Collected: Windows version, display scale, graphics adapter name, RustPy and NVDA logs, what"
+Say "NVDA spoke, UI Automation dumps and screenshots of the RustPy window on a throw-away project."
+Say "Your user name and computer name are replaced in the text files. Nothing is uploaded."
+Say "Please do not use the keyboard or mouse until the script says it has finished."
+Say ""
+
+# ---------------------------------------------------------------------------------------------
+# Machine information.
+function Get-MachineInfo {
+    $Info = [ordered]@{}
+    try {
+        $Cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $Info.windows = "$($Cv.ProductName) $($Cv.DisplayVersion) build $($Cv.CurrentBuild).$($Cv.UBR)"
+        if ([int]$Cv.CurrentBuild -ge 22000) { $Info.windows = $Info.windows -replace 'Windows 10', 'Windows 11' }
+        $Info.edition = "$($Cv.EditionID)"
+    } catch { $Info.windows = [Environment]::OSVersion.VersionString }
+    $Info.architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $Info.powershell = "$($PSVersionTable.PSVersion) $($PSVersionTable.PSEdition)"
+    $Info.ui_culture = (Get-UICulture).Name
+    $Info.github_actions = ($env:GITHUB_ACTIONS -eq 'true')
+    if ($env:ImageOS) { $Info.runner_image = "$env:ImageOS $env:ImageVersion" }
+    try {
+        $Info.gpu = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) (driver $($_.DriverVersion))" })
+    } catch { $Info.gpu = @() }
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $Info.screens = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.Bounds.Width)x$($_.Bounds.Height)$(if ($_.Primary) { ' primary' })" })
+    } catch {}
+    try {
+        $Dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction Stop).AppliedDPI
+        if ($Dpi) { $Info.system_dpi = [int]$Dpi; $Info.system_scale_percent = [int]([int]$Dpi * 100 / 96) }
+    } catch {}
+    $Info.screen_reader_flag_before = [RustPyNvdaQa.Native]::ScreenReaderFlag()
+    return $Info
+}
+$Machine = Get-MachineInfo
+$Results.machine = $Machine
+Say "Windows: $($Machine.windows) ($($Machine.architecture)), PowerShell $($Machine.powershell)"
+Say "Graphics: $(@($Machine.gpu) -join '; ')"
+Say "Screens: $(@($Machine.screens) -join '; '), scale $($Machine.system_scale_percent)%"
+
+# ---------------------------------------------------------------------------------------------
+# Process helpers.
+function Get-ProcessTable { return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue) }
+function Get-Descendants([int]$Root) {
+    $Table = Get-ProcessTable
+    $Children = @{}
+    foreach ($P in $Table) {
+        $Key = [int]$P.ParentProcessId
+        if (-not $Children.ContainsKey($Key)) { $Children[$Key] = New-Object System.Collections.Generic.List[object] }
+        $Children[$Key].Add($P)
+    }
+    $Out = New-Object System.Collections.Generic.List[object]
+    $Queue = New-Object System.Collections.Generic.Queue[int]
+    $Queue.Enqueue($Root)
+    while ($Queue.Count) {
+        $Id = $Queue.Dequeue()
+        if ($Children.ContainsKey($Id)) {
+            foreach ($C in $Children[$Id]) {
+                # A PID can be reused by an unrelated, older process: children start after parents.
+                $Out.Add($C); $Queue.Enqueue([int]$C.ProcessId)
+            }
+        }
+    }
+    return $Out.ToArray()
+}
+function Remember-Descendants([int]$Root) {
+    foreach ($P in (Get-Descendants $Root)) {
+        $Key = "$($P.ProcessId)@$($P.CreationDate.Ticks)"
+        if (-not $script:SeenDescendants.ContainsKey($Key)) {
+            $script:SeenDescendants[$Key] = [ordered]@{ pid = [int]$P.ProcessId; name = "$($P.Name)"; created = $P.CreationDate }
+        }
+    }
+}
+function Get-LiveDescendants {
+    $Alive = @()
+    $Table = Get-ProcessTable
+    foreach ($Seen in $script:SeenDescendants.Values) {
+        $Match = @($Table | Where-Object { [int]$_.ProcessId -eq $Seen.pid -and $_.CreationDate -eq $Seen.created })
+        if ($Match.Count) { $Alive += "$($Seen.name) ($($Seen.pid))" }
+    }
+    return $Alive
+}
+function Stop-Tree([int]$Root) {
+    foreach ($P in @(Get-Descendants $Root)) { try { Stop-Process -Id $P.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
+    try { Stop-Process -Id $Root -Force -ErrorAction SilentlyContinue } catch {}
+}
+function Ide-Pids([int]$Root) {
+    $Ids = @([uint32]$Root)
+    foreach ($P in (Get-Descendants $Root)) { $Ids += [uint32]$P.ProcessId }
+    return [uint32[]]$Ids
+}
+function Quote-Arg([string]$A) {
+    if ($A -and $A -notmatch '[\s"]') { return $A }
+    return '"' + ($A -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
+# ---------------------------------------------------------------------------------------------
+# The build under test.
+function Get-Arch { $A = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }; if ($A -eq 'ARM64') { 'arm64' } else { 'x86_64' } }
+function Download([string]$Url, [string]$Path) {
+    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Path -Headers @{ 'User-Agent' = 'rustpy-nvda-acceptance' }
+}
+function Resolve-RustPy {
+    $Source = [ordered]@{}
+    $AppDir = Join-Path $Work 'app'
+    $Candidate = $RustPy
+    if (-not $Candidate) {
+        $Arch = Get-Arch
+        Say "Looking up the latest RustPy release for $Arch..."
+        $Release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$Repository/releases/latest" -Headers @{ 'User-Agent' = 'rustpy-nvda-acceptance' }
+        $Zip = @($Release.assets | Where-Object { $_.name -match "^rustpy-.*-windows-$Arch-portable\.zip$" }) | Select-Object -First 1
+        $Sums = @($Release.assets | Where-Object { $_.name -eq 'SHA256SUMS' }) | Select-Object -First 1
+        if (-not $Zip -or -not $Sums) { throw "release $($Release.tag_name) has no portable zip for $Arch or no SHA256SUMS" }
+        $Downloads = Join-Path $Work 'download'
+        New-Item -ItemType Directory -Force -Path $Downloads | Out-Null
+        $ZipPath = Join-Path $Downloads $Zip.name
+        $SumsPath = Join-Path $Downloads 'SHA256SUMS'
+        Say "Downloading $($Zip.name) ($([int]($Zip.size / 1MB)) MB)..."
+        Download $Zip.browser_download_url $ZipPath
+        Download $Sums.browser_download_url $SumsPath
+        $Expected = $null
+        foreach ($Line in Get-Content -LiteralPath $SumsPath) {
+            if ($Line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$' -and $Matches[2].Trim() -eq $Zip.name) { $Expected = $Matches[1].ToLowerInvariant() }
+        }
+        $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
+        if (-not $Expected -or $Expected -ne $Actual) { throw "SHA-256 of $($Zip.name) is $Actual, SHA256SUMS says '$Expected'" }
+        Say "SHA-256 verified against the release's SHA256SUMS."
+        $Source.kind = 'release'; $Source.release = "$($Release.tag_name)"; $Source.asset = $Zip.name; $Source.sha256 = $Actual
+        $Candidate = $ZipPath
+    }
+    $Candidate = (Resolve-Path -LiteralPath $Candidate).Path
+    if ((Test-Path -LiteralPath $Candidate -PathType Container)) {
+        $Exe = @(Get-ChildItem -LiteralPath $Candidate -Recurse -Filter 'rustpy.exe' -File -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
+        if (-not $Exe) {
+            $Zips = @(Get-ChildItem -LiteralPath $Candidate -Recurse -Filter '*portable.zip' -File -ErrorAction SilentlyContinue)
+            $Arch = Get-Arch
+            $Zip = @($Zips | Where-Object { $_.Name -match "-$Arch-portable\.zip$" }) + $Zips | Select-Object -First 1
+            if (-not $Zip) { throw "no rustpy.exe or portable zip under $Candidate" }
+            $Candidate = $Zip.FullName
+        } else { $Candidate = $Exe.FullName }
+    }
+    if ($Candidate -match '\.zip$') {
+        if (-not $Source.kind) { $Source.kind = 'zip'; $Source.asset = (Split-Path -Leaf $Candidate); $Source.sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash.ToLowerInvariant() }
+        Say "Extracting $(Split-Path -Leaf $Candidate)..."
+        [IO.Compression.ZipFile]::ExtractToDirectory($Candidate, $AppDir)
+        $Exe = @(Get-ChildItem -LiteralPath $AppDir -Recurse -Filter 'rustpy.exe' -File | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
+        if (-not $Exe) { throw "no rustpy.exe in $Candidate" }
+        $Candidate = $Exe.FullName
+    } elseif (-not $Source.kind) { $Source.kind = 'exe' }
+    $Source.exe_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash.ToLowerInvariant()
+    return @{ Exe = $Candidate; Source = $Source }
+}
+
+# ---------------------------------------------------------------------------------------------
+# UI Automation.
+$UiaProps = @(
+    [System.Windows.Automation.AutomationElement]::NameProperty,
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+    [System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty,
+    [System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,
+    [System.Windows.Automation.AutomationElement]::IsEnabledProperty,
+    [System.Windows.Automation.AutomationElement]::IsOffscreenProperty,
+    [System.Windows.Automation.AutomationElement]::HelpTextProperty,
+    [System.Windows.Automation.AutomationElement]::AcceleratorKeyProperty,
+    [System.Windows.Automation.AutomationElement]::AccessKeyProperty,
+    [System.Windows.Automation.TogglePattern]::ToggleStateProperty,
+    [System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty,
+    [System.Windows.Automation.ValuePattern]::ValueProperty,
+    [System.Windows.Automation.ValuePattern]::IsReadOnlyProperty,
+    [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty,
+    [System.Windows.Automation.RangeValuePattern]::ValueProperty
+)
+$Interactive = @('Button', 'CheckBox', 'ComboBox', 'Edit', 'Hyperlink', 'ListItem', 'MenuItem', 'RadioButton', 'Slider', 'Spinner', 'TabItem', 'TreeItem', 'SplitButton', 'DataItem')
+function Cached($El, $Prop) {
+    try {
+        $V = $El.GetCachedPropertyValue($Prop, $true)
+        if ($V -eq [System.Windows.Automation.AutomationElement]::NotSupported) { return $null }
+        return $V
+    } catch { return $null }
+}
+function Describe-Element($El, [switch]$Cache) {
+    if (-not $El) { return $null }
+    $D = [ordered]@{}
+    try {
+        if ($Cache) {
+            $Ct = Cached $El ([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
+            $D.role = if ($Ct) { $Ct.ProgrammaticName -replace '^ControlType\.', '' } else { '?' }
+            $D.name = "$(Cached $El ([System.Windows.Automation.AutomationElement]::NameProperty))"
+            $D.focusable = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty))
+            $D.focused = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty))
+            $D.enabled = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsEnabledProperty))
+            $D.offscreen = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsOffscreenProperty))
+            $D.id = "$(Cached $El ([System.Windows.Automation.AutomationElement]::AutomationIdProperty))"
+            $D.help = "$(Cached $El ([System.Windows.Automation.AutomationElement]::HelpTextProperty))"
+            $D.shortcut = "$(Cached $El ([System.Windows.Automation.AutomationElement]::AcceleratorKeyProperty))$(Cached $El ([System.Windows.Automation.AutomationElement]::AccessKeyProperty))"
+            $T = Cached $El ([System.Windows.Automation.TogglePattern]::ToggleStateProperty); if ($null -ne $T) { $D.toggle = "$T" }
+            $E = Cached $El ([System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty); if ($null -ne $E) { $D.expand = "$E" }
+            $V = Cached $El ([System.Windows.Automation.ValuePattern]::ValueProperty); if ($null -ne $V) { $D.value = "$V" }
+            $S = Cached $El ([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty); if ($null -ne $S) { $D.selected = [bool]$S }
+            $R = Cached $El ([System.Windows.Automation.RangeValuePattern]::ValueProperty); if ($null -ne $R) { $D.range = "$R" }
+        } else {
+            $C = $El.Current
+            $D.role = $C.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+            $D.name = "$($C.Name)"
+            $D.focusable = [bool]$C.IsKeyboardFocusable
+            $D.enabled = [bool]$C.IsEnabled
+            $D.id = "$($C.AutomationId)"
+            try { $D.toggle = "$($El.GetCurrentPropertyValue([System.Windows.Automation.TogglePattern]::ToggleStateProperty, $true))" } catch {}
+            if ($D.toggle -eq "$([System.Windows.Automation.AutomationElement]::NotSupported)") { $D.Remove('toggle') }
+            try { $V = $El.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true); if ($V -ne [System.Windows.Automation.AutomationElement]::NotSupported) { $D.value = "$V" } } catch {}
+        }
+    } catch { $D.error = "$_" }
+    return $D
+}
+function Format-Node($D) {
+    $Flags = @()
+    if ($D.focusable) { $Flags += 'focusable' }
+    if ($D.focused) { $Flags += 'FOCUSED' }
+    if (-not $D.enabled) { $Flags += 'disabled' }
+    if ($D.offscreen) { $Flags += 'offscreen' }
+    if ($D.Contains('toggle')) { $Flags += "toggle=$($D.toggle)" }
+    if ($D.Contains('expand')) { $Flags += "expand=$($D.expand)" }
+    if ($D.Contains('selected') -and $D.selected) { $Flags += 'selected' }
+    if ($D.Contains('value') -and $D.value) { $V = $D.value; if ($V.Length -gt 60) { $V = $V.Substring(0, 60) + '...' }; $Flags += "value='$($V -replace "`r?`n", '\n')'" }
+    if ($D.Contains('range')) { $Flags += "range=$($D.range)" }
+    if ($D.shortcut) { $Flags += "shortcut=$($D.shortcut)" }
+    if ($D.help) { $H = $D.help; if ($H.Length -gt 60) { $H = $H.Substring(0, 60) + '...' }; $Flags += "help='$H'" }
+    return "[$($D.role)] '$($D.name)' $($Flags -join ' ')".TrimEnd()
+}
+# Dumps every visible top-level window of the IDE; returns the node count and flags unnamed controls.
+function Dump-Uia([string]$Label, [uint32[]]$Pids) {
+    $Lines = New-Object System.Collections.Generic.List[string]
+    $Count = 0
+    $Roles = @{}
+    $Request = New-Object System.Windows.Automation.CacheRequest
+    foreach ($P in $UiaProps) { $Request.Add($P) }
+    $Request.TreeScope = [System.Windows.Automation.TreeScope]::Subtree
+    $Request.TreeFilter = [System.Windows.Automation.Automation]::RawViewCondition
+    foreach ($Hwnd in [RustPyNvdaQa.Native]::VisibleWindowsOf($Pids)) {
+        $Lines.Add("== window '$([RustPyNvdaQa.Native]::Title($Hwnd))' class $([RustPyNvdaQa.Native]::ClassOf($Hwnd)) dpi $([RustPyNvdaQa.Native]::GetDpiForWindow($Hwnd))")
+        $Request.Push()
+        try { $Root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd) } catch { $Lines.Add("  (UI Automation failed: $_)"); continue } finally { $Request.Pop() }
+        $Stack = New-Object System.Collections.Generic.Stack[object]
+        $Stack.Push(@($Root, 0, ''))
+        while ($Stack.Count -and $Count -lt 6000) {
+            $Item = $Stack.Pop()
+            $El = $Item[0]; $Depth = $Item[1]; $Path = $Item[2]
+            $D = Describe-Element $El -Cache
+            $Count++
+            $Roles[$D.role] = 1 + $(if ($Roles.ContainsKey($D.role)) { $Roles[$D.role] } else { 0 })
+            $Lines.Add(('  ' * $Depth) + (Format-Node $D))
+            $Here2 = if ($D.name) { "$Path > [$($D.role)] '$($D.name)'" } else { "$Path > [$($D.role)]" }
+            if (-not $D.name.Trim() -and -not $D.offscreen -and ($D.focusable -or $Interactive -contains $D.role)) {
+                $Unnamed.Add([ordered]@{ dump = $Label; role = $D.role; focusable = $D.focusable; enabled = $D.enabled; id = $D.id; path = (Clean-Text $Path); value = "$($D.value)" })
+            }
+            $Kids = @()
+            try { $Kids = @($El.CachedChildren) } catch {}
+            for ($I = $Kids.Count - 1; $I -ge 0; $I--) { $Stack.Push(@($Kids[$I], ($Depth + 1), $Here2)) }
+        }
+    }
+    Write-Utf8 (Join-Path $Bundle "uia-$Label.txt") ($Lines -join "`r`n")
+    return @{ Count = $Count; Roles = $Roles; Text = ($Lines -join "`n") }
+}
+function Focused-Element {
+    try { return (Describe-Element ([System.Windows.Automation.AutomationElement]::FocusedElement)) } catch { return $null }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Screenshots of a window (physical pixels; this process is DPI aware).
+function Save-Shot([IntPtr]$Hwnd, [string]$Name) {
+    try {
+        $R = [RustPyNvdaQa.Native]::Frame($Hwnd)
+        $W = $R.Right - $R.Left; $H = $R.Bottom - $R.Top
+        if ($W -le 0 -or $H -le 0) { return $false }
+        $Bmp = New-Object System.Drawing.Bitmap $W, $H
+        $G = [System.Drawing.Graphics]::FromImage($Bmp)
+        $G.CopyFromScreen($R.Left, $R.Top, 0, 0, (New-Object System.Drawing.Size $W, $H))
+        $Bmp.Save((Join-Path $Shots "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        $G.Dispose(); $Bmp.Dispose()
+        return $true
+    } catch { return $false }
+}
+
+# ---------------------------------------------------------------------------------------------
+# RustPy launch with an isolated configuration.
+$Project = Join-Path $Work 'project'
+function New-Fixture {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Project 'pkg') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $Project 'main.py'), "def greet(name):`n    return 'Hello ' + name`n`n`nprint(greet('NVDA'))`n")
+    [IO.File]::WriteAllText((Join-Path $Project 'util.py'), "VALUE = 42`n")
+    [IO.File]::WriteAllText((Join-Path $Project 'pkg\__init__.py'), "")
+}
+# Settings for a scripted run: no update check, no exit confirmation, no reopened projects;
+# menu mnemonics (Alt+F opens File) so the menu bar can be reached from the keyboard.
+$SettingsJson = '{"reopen_last_project": false, "confirm_exit": false, "updates": {"check_automatically": false, "download_automatically": false}, "menus": {"appearance": {"menu_mnemonics": true}}}'
+function Start-Ide([string]$Name, [string[]]$Extra, [hashtable]$Env) {
+    $Config = Join-Path $Work "config-$Name"
+    foreach ($D in @($Config, (Join-Path $Work "system-$Name"), (Join-Path $Work "log-$Name"))) { New-Item -ItemType Directory -Force -Path $D | Out-Null }
+    [IO.File]::WriteAllText((Join-Path $Config 'settings.json'), $SettingsJson)
+    $Info = New-Object System.Diagnostics.ProcessStartInfo
+    $Info.FileName = $script:Exe
+    $Info.Arguments = ((@('--verbose', $Project, '--open-file', (Join-Path $Project 'main.py')) + $Extra | ForEach-Object { Quote-Arg $_ }) -join ' ')
+    $Info.WorkingDirectory = $Project
+    $Info.UseShellExecute = $false
+    foreach ($K in @($Info.EnvironmentVariables.Keys)) { if ("$K" -like 'RUSTPY_*') { $Info.EnvironmentVariables.Remove("$K") } }
+    $Info.EnvironmentVariables['RUSTPY_CONFIG_DIR'] = $Config
+    $Info.EnvironmentVariables['RUSTPY_SYSTEM_DIR'] = (Join-Path $Work "system-$Name")
+    $Info.EnvironmentVariables['RUSTPY_LOG_DIR'] = (Join-Path $Work "log-$Name")
+    $Info.EnvironmentVariables['RUSTPY_TRUST_ALL'] = '1'
+    $Info.EnvironmentVariables['RUSTPY_NO_STARTUP_TIPS'] = '1'
+    if ($Env) { foreach ($K in $Env.Keys) { $Info.EnvironmentVariables[$K] = $Env[$K] } }
+    $script:SeenDescendants = @{}
+    return [System.Diagnostics.Process]::Start($Info)
+}
+function Wait-Window([System.Diagnostics.Process]$Proc, [int]$Seconds) {
+    $Deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $Deadline) {
+        $Pids = Ide-Pids $Proc.Id
+        foreach ($H in [RustPyNvdaQa.Native]::VisibleWindowsOf($Pids)) {
+            if ([RustPyNvdaQa.Native]::Title($H)) { return $H }
+        }
+        if ($Proc.HasExited) { return [IntPtr]::Zero }
+        Start-Sleep -Milliseconds 250
+    }
+    return [IntPtr]::Zero
+}
+function Copy-Log([string]$Name) {
+    $Log = Join-Path $Work "log-$Name\rustpy.log"
+    if (Test-Path -LiteralPath $Log) {
+        $Text = [IO.File]::ReadAllText($Log)
+        Write-Utf8 (Join-Path $Bundle "rustpy-$Name.log") $Text
+        return $Text
+    }
+    return ''
+}
+function Log-Facts([string]$Text, [string]$Part) {
+    $Facts = [ordered]@{}
+    $Gl = [regex]::Match($Text, 'GL version: "([^"]*)"')
+    if ($Gl.Success) { $Facts.gl_version = $Gl.Groups[1].Value }
+    $Sh = [regex]::Match($Text, 'Shader version: ([^\r\n]*)')
+    if ($Sh.Success) { $Facts.shader_version = $Sh.Groups[1].Value.Trim() }
+    $Facts.software_rendering = [bool]([regex]::IsMatch($Text, 'software rendering|draws with the CPU', 'IgnoreCase'))
+    $Facts.panics = @([regex]::Matches($Text, '[^\r\n]*panicked at[^\r\n]*') | ForEach-Object { Clean-Text $_.Value })
+    $Facts.errors = @([regex]::Matches($Text, '[^\r\n]*\bERROR\b[^\r\n]*') | Select-Object -First 20 | ForEach-Object { Clean-Text $_.Value })
+    return $Facts
+}
+
+# ---------------------------------------------------------------------------------------------
+# NVDA (portable, private configuration, speech logged at input/output level).
+$NvdaDir = Join-Path $Work 'nvda'
+$NvdaConfig = Join-Path $Work 'nvda-config'
+$NvdaLog = Join-Path $Work 'nvda.log'
+function Test-NvdaRunning {
+    $Found = @()
+    if ([RustPyNvdaQa.Native]::FindWindow('wxWindowClassNR', 'NVDA') -ne [IntPtr]::Zero) { $Found += 'NVDA window' }
+    $Found += @(Get-Process -Name 'nvda', 'nvda_slave', 'nvda_noUIAccess', 'nvda_uiAccess' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) ($($_.Id))" })
+    return $Found
+}
+function Prepare-Nvda {
+    $Installer = $NvdaInstaller
+    if (-not $Installer) {
+        $Installer = Join-Path $Work "nvda_$NvdaVersion.exe"
+        $Done = $false
+        foreach ($Url in $NvdaUrls) {
+            try { Say "Downloading NVDA $NvdaVersion from $(([Uri]$Url).Host)..."; Download $Url $Installer; $Done = $true; break } catch { Say "  download failed: $_" }
+        }
+        if (-not $Done) { throw "could not download NVDA $NvdaVersion" }
+    }
+    $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash.ToLowerInvariant()
+    if ($Hash -ne $NvdaSha256) { throw "NVDA installer SHA-256 is $Hash, expected $NvdaSha256" }
+    Say "NVDA $NvdaVersion installer SHA-256 verified."
+    New-Item -ItemType Directory -Force -Path $NvdaConfig | Out-Null
+    $Synth = if ($Audible) { 'auto' } else { 'silence' }
+    $Ini = @(
+        'schemaVersion = 25',
+        '[general]',
+        '	language = en',
+        '	showWelcomeDialogAtStartup = False',
+        '	playStartAndExitSounds = False',
+        '	askToExit = False',
+        '	loggingLevel = IO',
+        '[speech]',
+        "	synth = $Synth",
+        '[braille]',
+        '	display = noBraille',
+        '[mouse]',
+        '	enableMouseTracking = False',
+        '[update]',
+        '	autoCheck = False',
+        '	startupNotification = False',
+        '	allowUsageStats = False',
+        '	askedAllowUsageStats = True'
+    )
+    [IO.File]::WriteAllText((Join-Path $NvdaConfig 'nvda.ini'), (($Ini -join "`r`n") + "`r`n"))
+    Say "Creating a portable NVDA copy in the work folder (no installation)..."
+    $CreateLog = Join-Path $Work 'nvda-create-portable.log'
+    $P = Start-Process -FilePath $Installer -ArgumentList @('--create-portable-silent', "--portable-path=`"$NvdaDir`"", '-c', "`"$NvdaConfig`"", "--log-file=`"$CreateLog`"", '--no-sr-flag') -PassThru
+    $Deadline = (Get-Date).AddMinutes(4)
+    while (-not $P.HasExited -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 500 }
+    if (-not $P.HasExited) { Stop-Tree $P.Id; throw 'creating the portable NVDA copy timed out' }
+    $Exe = Join-Path $NvdaDir 'nvda.exe'
+    for ($I = 0; $I -lt 60 -and -not (Test-Path -LiteralPath $Exe); $I++) { Start-Sleep -Milliseconds 500 }
+    if (-not (Test-Path -LiteralPath $Exe)) { throw "portable NVDA was not created (launcher exit $($P.ExitCode))" }
+    # The launcher's helper process may still be finishing; give it a moment and make sure nothing of it runs.
+    for ($I = 0; $I -lt 20 -and @(Test-NvdaRunning).Count; $I++) { Start-Sleep -Milliseconds 500 }
+    return $Exe
+}
+function Start-Nvda([string]$Exe) {
+    $Args2 = @('-c', "`"$NvdaConfig`"", "--log-file=`"$NvdaLog`"", '-l', '12', '-m', '--no-sr-flag', '--disable-addons', '--lang', 'en')
+    $P = Start-Process -FilePath $Exe -ArgumentList $Args2 -PassThru
+    $Deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $Deadline) {
+        if ($P.HasExited) { break }
+        if ((Test-Path -LiteralPath $NvdaLog) -and (Read-Shared $NvdaLog) -match 'NVDA initialized') { return $P }
+        Start-Sleep -Milliseconds 500
+    }
+    return $P
+}
+function Read-Shared([string]$Path) {
+    try {
+        $Fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try { $Sr = New-Object IO.StreamReader($Fs, [Text.Encoding]::UTF8); return $Sr.ReadToEnd() } finally { $Fs.Dispose() }
+    } catch { return '' }
+}
+$script:NvdaOffset = 0
+# New "Speaking [...]" entries since the last call, each as one utterance string.
+function Read-Speech {
+    if (-not (Test-Path -LiteralPath $NvdaLog)) { return @() }
+    $Out = @()
+    try {
+        $Fs = [IO.File]::Open($NvdaLog, 'Open', 'Read', 'ReadWrite')
+        try {
+            if ($Fs.Length -lt $script:NvdaOffset) { $script:NvdaOffset = 0 }
+            [void]$Fs.Seek($script:NvdaOffset, 'Begin')
+            $Sr = New-Object IO.StreamReader($Fs, [Text.Encoding]::UTF8)
+            $Text = $Sr.ReadToEnd()
+            # Only consume complete lines.
+            $Cut = $Text.LastIndexOf("`n")
+            if ($Cut -lt 0) { return @() }
+            $Text = $Text.Substring(0, $Cut + 1)
+            $script:NvdaOffset += [Text.Encoding]::UTF8.GetByteCount($Text)
+        } finally { $Fs.Dispose() }
+    } catch { return @() }
+    foreach ($Line in ($Text -split "`r?`n")) {
+        if ($Line -notmatch '^Speaking \[(.*)\]\s*$') { continue }
+        $Body = $Matches[1] -replace 'LangChangeCommand \([^)]*\)', '' -replace '[A-Za-z]+Command\([^)]*\)', ''
+        $Words = @([regex]::Matches($Body, "'((?:[^'\\]|\\.)*)'|`"((?:[^`"\\]|\\.)*)`"") | ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value } })
+        $Words = @($Words | ForEach-Object { $_ -replace '\\n', ' ' -replace "\\'", "'" -replace '\\\\', '\' } | Where-Object { $_.Trim() })
+        if ($Words.Count) { $Out += ($Words -join ' ') }
+    }
+    return $Out
+}
+function Stop-Nvda([string]$Exe) {
+    if (-not $script:NvdaProcess) { return }
+    if (-not $script:NvdaProcess.HasExited) {
+        # Our NVDA is the only one running (checked before it started), so -q quits exactly it.
+        try { Start-Process -FilePath $Exe -ArgumentList @('-q') -Wait -WindowStyle Hidden | Out-Null } catch {}
+        for ($I = 0; $I -lt 40 -and -not $script:NvdaProcess.HasExited; $I++) { Start-Sleep -Milliseconds 250 }
+        if (-not $script:NvdaProcess.HasExited) { Stop-Tree $script:NvdaProcess.Id }
+    }
+    foreach ($Name in 'nvda_slave', 'nvda') {
+        foreach ($P in @(Get-Process -Name $Name -ErrorAction SilentlyContinue)) {
+            try { if ($P.Path -and $P.Path.StartsWith($NvdaDir, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $P.Id -Force } } catch {}
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Keyboard route with NVDA: one stop per key sequence.
+$script:IdeHwnd = [IntPtr]::Zero
+$script:IdeRoot = 0
+$script:Aborted = $null
+function Ensure-Foreground {
+    $Pids = Ide-Pids $script:IdeRoot
+    for ($Try = 0; $Try -lt 10; $Try++) {
+        if ($Pids -contains [RustPyNvdaQa.Native]::ForegroundPid()) { return $true }
+        if ([RustPyNvdaQa.Native]::IsWindow($script:IdeHwnd)) { [void][RustPyNvdaQa.Native]::Activate($script:IdeHwnd) }
+        Start-Sleep -Milliseconds 300
+    }
+    if ($env:GITHUB_ACTIONS -ne 'true' -and [Environment]::UserInteractive) {
+        Write-Host ''
+        Write-Host 'The RustPy window is not in front. Click once on the RustPy window title bar to continue (waiting 60 seconds)...'
+        for ($I = 0; $I -lt 240; $I++) {
+            if ($Pids -contains [RustPyNvdaQa.Native]::ForegroundPid()) { Start-Sleep -Milliseconds 500; return $true }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    return $false
+}
+# Sends keys/text, then polls NVDA's speech and the UI Automation focus until the expectations
+# hold (at least $Settle, at most $Timeout seconds). Never types into another program's window.
+function Stop-At {
+    param([string]$Label, [string[]]$Keys = @(), [string]$Text = '', [string[]]$Expect = @(), [hashtable]$Focus = @{},
+          [double]$Settle = 1.0, [double]$Timeout = $StepTimeout, [switch]$Quiet, [switch]$Info, [string]$Shot = '')
+    if ($script:Aborted) { return $null }
+    if ($script:IdeProcess.HasExited) { $script:Aborted = "RustPy exited before '$Label'"; Add-Check 'B' $script:Aborted 'fail'; return $null }
+    foreach ($K in $Keys) {
+        if ($K -like 'sleep:*') { Start-Sleep -Milliseconds ([int]([double]$K.Substring(6) * 1000)); continue }
+        if (-not (Ensure-Foreground)) { $script:Aborted = "RustPy lost the keyboard focus before '$Label'; stopped sending keys"; Add-Check 'B' $script:Aborted 'fail'; return $null }
+        [RustPyNvdaQa.Native]::Chord($K)
+        Start-Sleep -Milliseconds 250
+    }
+    if ($Text) {
+        if (-not (Ensure-Foreground)) { $script:Aborted = "RustPy lost the keyboard focus before '$Label'; stopped typing"; Add-Check 'B' $script:Aborted 'fail'; return $null }
+        [RustPyNvdaQa.Native]::Text($Text)
+    }
+    $Start = Get-Date
+    $Speech = @()
+    $UseSpeech = [bool]$script:NvdaProcess
+    while ($true) {
+        Start-Sleep -Milliseconds 400
+        $Speech += @(Read-Speech)
+        $F = Focused-Element
+        $OkSpeech = $true
+        if ($UseSpeech) { foreach ($E in $Expect) { if (-not @($Speech | Where-Object { $_ -match $E }).Count) { $OkSpeech = $false } } }
+        $OkFocus = $true
+        foreach ($K in $Focus.Keys) { if (-not $F -or "$($F[$K])" -notmatch $Focus[$K]) { $OkFocus = $false } }
+        $Elapsed = ((Get-Date) - $Start).TotalSeconds
+        if (($OkSpeech -and $OkFocus -and $Elapsed -ge $Settle) -or $Elapsed -ge $Timeout) { break }
+    }
+    Remember-Descendants $script:IdeRoot
+    $Rec = [ordered]@{ stop = $Label; keys = $Keys; text = $Text; speech = @($Speech | ForEach-Object { Clean-Text $_ }); focus = $F
+                       expect = $Expect; expect_focus = $Focus; pass = ($OkSpeech -and $OkFocus); speech_checked = $UseSpeech }
+    if ($Shot) { [void](Save-Shot $script:IdeHwnd $Shot) }
+    $Stops.Add($Rec)
+    if (-not $Quiet) {
+        $FocusText = if ($F) { "[$($F.role)] '$($F.name)'" } else { 'none' }
+        $Said = (@($Speech) | Select-Object -First 6) -join ' | '
+        $Detail = "focus $FocusText; NVDA: $Said"
+        if ($Info) { Add-Check 'B' "info: $Label" 'info' $Detail }
+        else { Check 'B' $Rec.pass $Label $Detail }
+    }
+    return $Rec
+}
+# Presses a key until the UI Automation focus's $Field matches $Pattern (keyboard reachability).
+function Seek-Focus([string]$Label, [string]$Pattern, [int]$Limit = 40, [string]$Key = 'Tab', [string]$Field = 'name') {
+    for ($I = 1; $I -le $Limit; $I++) {
+        $Rec = Stop-At -Label "${Label}: $Key #$I" -Keys @($Key) -Focus @{ $Field = $Pattern } -Settle 0.5 -Timeout 2 -Quiet
+        if (-not $Rec) { return $null }
+        if ($Rec.focus -and "$($Rec.focus[$Field])" -match $Pattern) { return $Rec }
+    }
+    return $null
+}
+function Stops-Since([int]$Index) { if ($Stops.Count -le $Index) { return @() }; return @($Stops.GetRange($Index, $Stops.Count - $Index)) }
+
+# =============================================================================================
+$ExitCode = 0
+$NvdaExe = $null
+try {
+    if (-not $SkipNvda) {
+        $Running = @(Test-NvdaRunning)
+        if ($Running.Count) {
+            Add-Check 'setup' 'no NVDA is already running' 'fail' ("found: " + ($Running -join ', ') + '. This script starts its own private NVDA, and starting a second NVDA would close yours. Quit NVDA (NVDA+Q) and run the script again, or run it with -SkipNvda to do the checks without speech.')
+            $ExitCode = 3
+            throw 'refused: NVDA is already running'
+        }
+    }
+    $Resolved = Resolve-RustPy
+    $script:Exe = $Resolved.Exe
+    $Results.rustpy = $Resolved.Source
+    $VersionText = ''
+    try { $VersionText = (& $script:Exe --version 2>&1 | Out-String).Trim() } catch { $VersionText = "$_" }
+    $Results.rustpy.version = (Clean-Text $VersionText)
+    Say "RustPy under test: $VersionText ($($Resolved.Source.kind) $($Resolved.Source.release) $($Resolved.Source.asset))"
+    New-Fixture
+    Say "Work folder: $(Clean-Text $Work)"
+    Say ""
+
+    # ------------------------------------------------------------------ Part A: GUI tour ----
+    Say "== Part A: GUI acceptance (RustPy's input script) =="
+    $Tour = @(
+        'wait 4', 'mark startup', 'wait 1',
+        'key A ctrl shift', 'wait 1.5', 'typefast Settings', 'wait 1.5', 'mark find-action', 'wait 1', 'key Escape', 'wait 1',
+        'key S ctrl alt', 'wait 2.5', 'mark settings', 'wait 1', 'key Escape', 'wait 1',
+        'key N ctrl shift', 'wait 1.5', 'typefast util.py', 'wait 2', 'mark go-to-file', 'wait 1', 'key Enter', 'wait 2', 'mark util-open', 'wait 1',
+        'key W ctrl', 'wait 1.5',
+        'key End ctrl', 'key Enter', 'type x = gre', 'wait 0.5', 'key Space ctrl', 'wait 2.5', 'mark completion', 'wait 1', 'key Escape', 'wait 0.5',
+        'key F alt', 'wait 1.5', 'mark file-menu', 'wait 1', 'key Escape', 'wait 1',
+        'key 1 alt', 'wait 1.5', 'mark project-tool-window', 'wait 1',
+        'key 7 alt', 'wait 1.5', 'mark structure-tool-window', 'wait 1',
+        'key F12 alt', 'wait 4', 'mark terminal', 'wait 1',
+        'key Z ctrl', 'wait 0.5', 'key Escape', 'wait 1', 'mark end'
+    )
+    $ScriptPath = Join-Path $Work 'tour.txt'
+    [IO.File]::WriteAllText($ScriptPath, ($Tour -join "`n") + "`n")
+    Copy-Item -LiteralPath $ScriptPath -Destination (Join-Path $Bundle 'part-a-input-script.txt')
+    $Trace = Join-Path $Work 'part-a-trace.jsonl'
+    $FinalShot = Join-Path $Shots 'a-99-final-by-rustpy.png'
+    $Proc = Start-Ide 'a' @('--input-script', $ScriptPath, '--screenshot', $FinalShot) @{
+        RUSTPY_PERFORMANCE_TRACE = $Trace; RUSTPY_PERFORMANCE_TRACE_COUNT_ONLY = 'frame'
+        RUSTPY_SMOKE_AWAIT_SCRIPT = '1'; RUSTPY_SMOKE_DELAY = '1'; RUSTPY_SMOKE_DEADLINE = '240'
+    }
+    $script:IdeProcess = $Proc
+    $T0 = Get-Date
+    $Hwnd = Wait-Window $Proc 90
+    Check 'A' ($Hwnd -ne [IntPtr]::Zero) 'the RustPy main window appears' $(if ($Hwnd -ne [IntPtr]::Zero) { "after $([int]((Get-Date) - $T0).TotalSeconds) s, title '$([RustPyNvdaQa.Native]::Title($Hwnd))', $([RustPyNvdaQa.Native]::GetDpiForWindow($Hwnd)) dpi" } else { "process exited: $($Proc.HasExited)" })
+    $Marks = New-Object System.Collections.Generic.List[string]
+    $MarkFocus = [ordered]@{}
+    if ($Hwnd -ne [IntPtr]::Zero) {
+        $Results.part_a_window = [ordered]@{ title = (Clean-Text ([RustPyNvdaQa.Native]::Title($Hwnd))); class = [RustPyNvdaQa.Native]::ClassOf($Hwnd); dpi = [RustPyNvdaQa.Native]::GetDpiForWindow($Hwnd) }
+        $Offset = 0
+        $Deadline = (Get-Date).AddSeconds(260)
+        while (-not $Proc.HasExited -and (Get-Date) -lt $Deadline) {
+            Remember-Descendants $Proc.Id
+            if (Test-Path -LiteralPath $Trace) {
+                $Text = Read-Shared $Trace
+                if ($Text.Length -gt $Offset) {
+                    $New = $Text.Substring($Offset); $Cut = $New.LastIndexOf("`n")
+                    if ($Cut -ge 0) {
+                        $Offset += $Cut + 1
+                        foreach ($Line in ($New.Substring(0, $Cut) -split "`n")) {
+                            if ($Line -notmatch '"script_step"') { continue }
+                            try { $Label = ($Line | ConvertFrom-Json).data.label } catch { continue }
+                            $Marks.Add($Label)
+                            $N = '{0:D2}' -f $Marks.Count
+                            [void](Save-Shot $Hwnd "a-$N-$Label")
+                            $MarkFocus[$Label] = Focused-Element
+                            if ($Label -in @('startup', 'completion', 'settings')) { $Dump = Dump-Uia "a-$Label" (Ide-Pids $Proc.Id); $MarkFocus["$Label-nodes"] = $Dump.Count }
+                        }
+                    }
+                }
+            }
+            Start-Sleep -Milliseconds 150
+        }
+        $Results.part_a_marks_focus = $MarkFocus
+    }
+    if (-not $Proc.HasExited) {
+        Add-Check 'A' 'RustPy exits by itself after the input script' 'fail' 'still running after 260 s; stopped'
+        Stop-Tree $Proc.Id
+    } else {
+        Check 'A' ($Proc.ExitCode -eq 0) 'RustPy exits by itself after the input script with exit code 0' "exit code $($Proc.ExitCode) after $([int]((Get-Date) - $T0).TotalSeconds) s"
+    }
+    foreach ($M in @('startup', 'find-action', 'settings', 'go-to-file', 'util-open', 'completion', 'file-menu', 'project-tool-window', 'structure-tool-window', 'terminal', 'end')) {
+        Check 'A' ($Marks -contains $M) "tour step reached: $M" $(if ($Marks -contains $M) { 'screenshot a-*-' + $M + '.png' } else { '' })
+    }
+    Check 'A' (Test-Path -LiteralPath $FinalShot) "RustPy's own final screenshot was written"
+    Start-Sleep -Seconds 3
+    $Left = @(Get-LiveDescendants)
+    Check 'A' (-not $Left.Count) 'no RustPy child process is left after exit' "$(@($script:SeenDescendants.Values).Count) child process(es) seen during the run$(if ($Left.Count) { '; still running: ' + ($Left -join ', ') })"
+    $Results.part_a_children = @($script:SeenDescendants.Values | ForEach-Object { "$($_.name)" })
+    foreach ($Name in $Left) { if ($Name -match '\((\d+)\)$') { try { Stop-Process -Id ([int]$Matches[1]) -Force } catch {} } }
+    $LogA = Copy-Log 'a'
+    $FactsA = Log-Facts $LogA 'A'
+    $Results.part_a_log = $FactsA
+    Check 'A' (-not @($FactsA.panics).Count) 'no panic in the RustPy log' (@($FactsA.panics) -join ' | ')
+    Say "Renderer: $($FactsA.gl_version) $(if ($FactsA.software_rendering) { '(software rendering)' })"
+    if (Test-Path -LiteralPath $Trace) {
+        Write-Utf8 (Join-Path $Bundle 'part-a-trace-marks.jsonl') ((Get-Content -LiteralPath $Trace | Where-Object { $_ -match '"script_step"|"first_frame"|"startup' }) -join "`n")
+    }
+    Say ""
+
+    # ------------------------------------------------------------- Part B: accessibility ----
+    Say "== Part B: accessibility (UI Automation$(if (-not $SkipNvda) { ' and NVDA' })) =="
+    if (-not $SkipNvda) {
+        $NvdaExe = Prepare-Nvda
+        $script:NvdaProcess = Start-Nvda $NvdaExe
+        $NvdaReady = (-not $script:NvdaProcess.HasExited) -and ((Read-Shared $NvdaLog) -match 'NVDA initialized')
+        $NvdaHead = Read-Shared $NvdaLog
+        $Ver = [regex]::Match($NvdaHead, 'Starting NVDA version ([^\r\n]+)')
+        $Results.nvda = [ordered]@{ version = $(if ($Ver.Success) { $Ver.Groups[1].Value.Trim() } else { $NvdaVersion }); installer_sha256 = $NvdaSha256; portable = $true; synth = $(if ($Audible) { 'auto' } else { 'silence' }) }
+        Check 'B' $NvdaReady "private portable NVDA started (speech logged$(if (-not $Audible) { ', silent synthesizer' }))" "NVDA $($Results.nvda.version)"
+        if (-not $NvdaReady) { $script:NvdaProcess = $null }
+        [void](Read-Speech)
+    } else {
+        Add-Check 'B' 'NVDA speech checks (-SkipNvda)' 'skip'
+    }
+
+    $Proc = Start-Ide 'b' @() @{}
+    $script:IdeProcess = $Proc
+    $script:IdeRoot = $Proc.Id
+    $Hwnd = Wait-Window $Proc 90
+    $script:IdeHwnd = $Hwnd
+    Check 'B' ($Hwnd -ne [IntPtr]::Zero) 'the RustPy main window appears' "title '$(Clean-Text ([RustPyNvdaQa.Native]::Title($Hwnd)))'"
+    if ($Hwnd -eq [IntPtr]::Zero) { throw 'RustPy did not open a window' }
+    # Let the first frames, indexing and the accessibility tree settle.
+    Start-Sleep -Seconds 4
+    $Fg = Ensure-Foreground
+    Check 'B' $Fg 'the RustPy window can be brought to the foreground for keyboard input'
+    if (-not $Fg) { $script:Aborted = 'RustPy window not in the foreground' }
+    Start-Sleep -Seconds 2
+
+    Stop-At -Label 'startup: NVDA announces the RustPy window' -Expect @('rustpy|main\.py|source editor') -Settle 1 -Timeout 20 -Shot 'b-01-startup' | Out-Null
+    $Main = Dump-Uia 'b-main-window' (Ide-Pids $Proc.Id)
+    $Results.uia_main = [ordered]@{ nodes = $Main.Count; roles = $Main.Roles }
+    Check 'B' ($Main.Count -gt 20) 'UI Automation exposes the main window tree' "$($Main.Count) elements; roles: $((($Main.Roles.Keys | Sort-Object) | ForEach-Object { "$_=$($Main.Roles[$_])" }) -join ', ')"
+    foreach ($Want in @(
+        @('menu bar', '\[MenuBar\]|\[Menu\]|''File'''),
+        @('editor', 'source editor'),
+        @('Project tool window', 'Project'),
+        @('status bar', '\[StatusBar\]|status')
+    )) {
+        Check 'B' ($Main.Text -match $Want[1]) "UI Automation tree contains the $($Want[0])"
+    }
+
+    # Editor.
+    Stop-At -Label 'Escape focuses the editor (name spoken)' -Keys @('Escape') -Expect @('source editor: main\.py') -Focus @{ name = 'source editor: main\.py' } | Out-Null
+    Stop-At -Label 'editor: Down reads the next line' -Keys @('ctrl+Home', 'Down') -Expect @('return') | Out-Null
+    Stop-At -Label 'editor: Up reads the previous line' -Keys @('Up') -Expect @('def greet') | Out-Null
+    Stop-At -Label 'editor: typed characters are echoed' -Keys @('ctrl+End', 'Return') -Text 'x = 1' -Expect @('^x$|\bx\b', '^1$|\b1\b') -Info | Out-Null
+    Stop-At -Label 'editor: undo typing' -Keys @('ctrl+z', 'ctrl+z', 'ctrl+z') -Quiet | Out-Null
+
+    # Project tree.
+    Stop-At -Label 'Alt+1 focuses the Project tree (selected row spoken)' -Keys @('alt+1') -Expect @('main\.py') -Focus @{ name = 'main\.py' } -Shot 'b-02-project-tree' | Out-Null
+    Stop-At -Label 'Project tree: Down announces the next row' -Keys @('Down') -Expect @('util\.py|pkg') | Out-Null
+    Stop-At -Label 'Project tree: Up announces the previous row' -Keys @('Up') -Expect @('main\.py|pkg|project') | Out-Null
+    Stop-At -Label 'Escape returns to the editor' -Keys @('Escape') -Focus @{ name = 'source editor' } -Quiet | Out-Null
+
+    # Menu bar.
+    Stop-At -Label 'Alt+F opens the File menu (menu spoken)' -Keys @('alt+f') -Expect @('file') -Settle 1.5 -Shot 'b-03-file-menu' | Out-Null
+    [void](Dump-Uia 'b-file-menu' (Ide-Pids $Proc.Id))
+    Stop-At -Label 'File menu: Down moves to a menu item (item spoken)' -Keys @('Down') -Expect @('menu item|new|open') -Info | Out-Null
+    Stop-At -Label 'Escape closes the File menu' -Keys @('Escape', 'sleep:0.3', 'Escape') -Focus @{ name = 'source editor' } -Quiet | Out-Null
+
+    # Find Action.
+    Stop-At -Label 'Ctrl+Shift+A opens Find Action (search field spoken)' -Keys @('ctrl+shift+a') -Expect @('action|search|edit') -Focus @{ role = 'Edit' } -Settle 1.5 -Shot 'b-04-find-action' | Out-Null
+    Stop-At -Label 'Find Action: typing filters the list' -Text 'Settings' -Settle 1.5 -Quiet | Out-Null
+    [void](Dump-Uia 'b-find-action' (Ide-Pids $Proc.Id))
+    Stop-At -Label 'Find Action: Down announces a result' -Keys @('Down') -Expect @('settings') -Info | Out-Null
+    Stop-At -Label 'Escape closes Find Action' -Keys @('Escape') -Focus @{ name = 'source editor' } | Out-Null
+
+    # Settings dialog: search field, page tree, check box, combo box, button, notification.
+    Stop-At -Label 'Ctrl+Alt+S opens Settings (dialog and search field spoken)' -Keys @('ctrl+alt+s') -Expect @('settings', 'search settings|edit') -Focus @{ role = 'Edit' } -Settle 1.5 -Shot 'b-05-settings' | Out-Null
+    Stop-At -Label 'Settings: filter pages for Accessibility' -Text 'Accessibility' -Settle 2 -Quiet | Out-Null
+    $Page = Seek-Focus 'seek the Accessibility page' '^accessibility' 20
+    Check 'B' ($null -ne $Page) 'Tab reaches the Accessibility page entry' $(if ($Page) { "NVDA: $((@($Page.speech) | Select-Object -First 4) -join ' | ')" })
+    if ($Page) { Stop-At -Label 'Space selects the Accessibility page' -Keys @('space') -Settle 1.5 -Shot 'b-06-settings-accessibility' -Quiet | Out-Null }
+    $Before = $Stops.Count
+    $Button = Seek-Focus 'seek the Test notification announcement button' 'test notification announcement' 60
+    $Visited = Stops-Since $Before
+    [void](Dump-Uia 'b-settings-accessibility' (Ide-Pids $Proc.Id))
+    Check 'B' ($null -ne $Button) "Tab reaches 'Test notification announcement'" $(if ($Button) { "NVDA: $((@($Button.speech) | Select-Object -First 4) -join ' | ')" })
+    if ($Button -and $script:NvdaProcess) {
+        Check 'B' (@($Button.speech | Where-Object { $_ -match 'test notification announcement.*button|button.*test notification announcement' }).Count -gt 0) "the button is spoken with its name and role ('... button')" ((@($Button.speech) | Select-Object -First 4) -join ' | ')
+    }
+    # Every control visited on the way, by role: the spoken text must carry the name, the role and the state.
+    foreach ($Kind in @(
+        @{ role = 'CheckBox'; say = 'check ?box'; state = 'checked|not checked'; what = 'check box' },
+        @{ role = 'ComboBox'; say = 'combo ?box'; state = ''; what = 'combo box' },
+        @{ role = 'Slider'; say = 'slider'; state = '\d'; what = 'slider' }
+    )) {
+        $Hit = @($Visited | Where-Object { $_.focus -and $_.focus.role -eq $Kind.role }) | Select-Object -First 1
+        if (-not $Hit) { Add-Check 'B' "Settings: a $($Kind.what) on the Tab route" 'info' 'none reached before the button'; continue }
+        $Name = "$($Hit.focus.name)"
+        Check 'B' ([bool]$Name.Trim()) "Settings: the first $($Kind.what) on the Tab route has a UI Automation name" "'$Name'$(if ($Hit.focus.Contains('toggle')) { ', toggle ' + $Hit.focus.toggle })"
+        if ($script:NvdaProcess) {
+            $Said = @($Hit.speech) -join ' | '
+            $Ok = ($Name -and $Said -match [regex]::Escape($Name.Split(':')[0].Trim())) -and ($Said -match $Kind.say) -and (-not $Kind.state -or $Said -match $Kind.state)
+            Check 'B' $Ok "Settings: NVDA speaks the $($Kind.what)'s name, role$(if ($Kind.state) { ' and state' })" $Said
+        }
+    }
+    if ($Button) {
+        Stop-At -Label "Space on 'Test notification announcement' is announced (live region)" -Keys @('space') -Expect @('accessibility notification test') -Settle 1.5 -Timeout 15 -Shot 'b-07-notification' | Out-Null
+    }
+    # Settings is modal: Shift+Tab never leaves it.
+    $Before = $Stops.Count
+    $Search = Seek-Focus 'Shift+Tab back to the search field' '^Edit$' 120 'shift+Tab' 'role'
+    $LeftDialog = @(Stops-Since $Before | Where-Object { $_.focus -and "$($_.focus.name)" -match 'source editor' })
+    Check 'B' (($null -ne $Search) -and -not $LeftDialog.Count) 'Shift+Tab stays inside Settings and reaches its search field' $(if ($LeftDialog.Count) { "left the dialog at $($LeftDialog.Count) stop(s)" })
+    if ($Search -and $script:NvdaProcess) {
+        Check 'B' (@($Search.speech | Where-Object { $_ -match 'edit' }).Count -gt 0) "Settings: NVDA speaks the search field as an edit field" ((@($Search.speech) | Select-Object -First 4) -join ' | ')
+    }
+    Stop-At -Label 'Escape closes Settings (back to the editor)' -Keys @('Escape') -Expect @('source editor') -Focus @{ name = 'source editor' } | Out-Null
+
+    # Go to Line: a small modal dialog.
+    Stop-At -Label 'Ctrl+G opens Go to Line (field spoken)' -Keys @('ctrl+g') -Expect @('line|edit') -Focus @{ role = 'Edit' } -Shot 'b-08-go-to-line' | Out-Null
+    [void](Dump-Uia 'b-go-to-line' (Ide-Pids $Proc.Id))
+    Stop-At -Label 'Escape closes Go to Line' -Keys @('Escape') -Expect @('source editor') -Focus @{ name = 'source editor' } | Out-Null
+
+    # Unnamed controls across all dumps.
+    $Distinct = @{}
+    foreach ($U in $Unnamed) { $Distinct["$($U.role)|$($U.path)"] = $U }
+    $Results.unnamed_controls = @($Distinct.Values)
+    Check 'B' (-not $Distinct.Count) 'no unnamed interactive or focusable control in the UI Automation dumps' "$($Distinct.Count) found$(if ($Distinct.Count) { ': ' + ((@($Distinct.Values) | Select-Object -First 8 | ForEach-Object { "[$($_.role)] in $($_.dump) at $($_.path)" }) -join '; ') })"
+
+    # Close the window as a user does (WM_CLOSE); it must exit cleanly with no child left.
+    Remember-Descendants $Proc.Id
+    $Closed = Get-Date
+    [void][RustPyNvdaQa.Native]::PostMessage($Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    for ($I = 0; $I -lt 120 -and -not $Proc.HasExited; $I++) { Start-Sleep -Milliseconds 250 }
+    if ($Proc.HasExited) {
+        Check 'B' ($Proc.ExitCode -eq 0) 'closing the window exits RustPy with code 0' "exit code $($Proc.ExitCode) after $([math]::Round(((Get-Date) - $Closed).TotalSeconds, 1)) s"
+    } else {
+        Add-Check 'B' 'closing the window exits RustPy' 'fail' 'still running 30 s after WM_CLOSE; stopped'
+        [void](Save-Shot $Hwnd 'b-99-close-timeout')
+        Stop-Tree $Proc.Id
+    }
+    Start-Sleep -Seconds 3
+    $Left = @(Get-LiveDescendants)
+    Check 'B' (-not $Left.Count) 'no RustPy child process is left after closing' $(if ($Left.Count) { 'still running: ' + ($Left -join ', ') })
+    foreach ($Name in $Left) { if ($Name -match '\((\d+)\)$') { try { Stop-Process -Id ([int]$Matches[1]) -Force } catch {} } }
+    $LogB = Copy-Log 'b'
+    $Results.part_b_log = Log-Facts $LogB 'B'
+    Check 'B' (-not @($Results.part_b_log.panics).Count) 'no panic in the RustPy log' (@($Results.part_b_log.panics) -join ' | ')
+} catch {
+    if ($ExitCode -ne 3) {
+        Add-Check 'setup' 'the run completed' 'fail' "$_ $($_.InvocationInfo.PositionMessage)"
+        if (-not $Checks.Count -or $ExitCode -eq 0) { $ExitCode = 2 }
+    }
+} finally {
+    if ($script:IdeProcess -and -not $script:IdeProcess.HasExited) { Stop-Tree $script:IdeProcess.Id }
+    if ($NvdaExe) { Stop-Nvda $NvdaExe }
+    if (Test-Path -LiteralPath $NvdaLog) { Write-Utf8 (Join-Path $Bundle 'nvda.log') (Read-Shared $NvdaLog) }
+    $CreateLog = Join-Path $Work 'nvda-create-portable.log'
+    if (Test-Path -LiteralPath $CreateLog) { Write-Utf8 (Join-Path $Bundle 'nvda-create-portable.log') (Read-Shared $CreateLog) }
+    $Results.machine.screen_reader_flag_after = [RustPyNvdaQa.Native]::ScreenReaderFlag()
+    $Results.finished = (Get-Date).ToString('s')
+    $Results.checks = $Checks
+    $Results.stops = $Stops
+    $Counts = @{ pass = 0; fail = 0; skip = 0; info = 0 }
+    foreach ($C in $Checks) { $Counts[$C.status]++ }
+    $Results.totals = $Counts
+    $Results.result = if ($script:Fails) { 'fail' } else { 'pass' }
+    Write-Utf8 (Join-Path $Bundle 'results.json') ($Results | ConvertTo-Json -Depth 8)
+    Say ""
+    Say ("RESULT: " + $(if ($script:Fails) { "$($script:Fails) check(s) FAILED" } else { 'all checks passed' }) + " ($($Counts.pass) passed, $($Counts.skip) skipped, $($Counts.info) informational)")
+    Write-Utf8 (Join-Path $Bundle 'summary.txt') ($Summary -join "`r`n")
+    $Zip = "$Bundle.zip"
+    try {
+        if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
+        [IO.Compression.ZipFile]::CreateFromDirectory($Bundle, $Zip)
+        Write-Host ""
+        Write-Host "Send back this file: $Zip"
+    } catch { Write-Host "Could not create the zip ($_); send the folder $Bundle instead." }
+    Start-Sleep -Seconds 1
+    if ($KeepNvda -and (Test-Path -LiteralPath $NvdaDir)) {
+        $Kept = Join-Path $OutputDir "rustpy-nvda-portable-$NvdaVersion"
+        try { Move-Item -LiteralPath $NvdaDir -Destination $Kept -Force; Write-Host "Portable NVDA kept in $Kept" } catch { Write-Host "Portable NVDA kept in $NvdaDir" ; $Work = $null }
+    }
+    if ($Work -and (Test-Path -LiteralPath $Work)) {
+        Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $Work) { Start-Sleep -Seconds 3; Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $Work) { Write-Host "Could not remove the work folder $Work completely; delete it by hand." }
+    }
+}
+if ($ExitCode -eq 0 -and $script:Fails) { $ExitCode = 1 }
+exit $ExitCode
