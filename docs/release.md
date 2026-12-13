@@ -12,8 +12,12 @@ the Linux x86_64 and aarch64 packages. Its inputs:
   packages.
 - `sandbox_packages` (default `false`) builds the Snap for both architectures, installs it on the runner and
   keeps it as a workflow artifact. It is not published.
-- `macos` (default `false`) builds the universal disk image. It does not pass yet and its result is not
-  distributable: see the macOS section of [packaging/README.md](../packaging/README.md).
+- `macos` (default `false`) builds the universal disk image (Apple silicon and Intel, macOS 11
+  or newer) with its licence evidence and runs `scripts/test-macos-package.sh` on it on both
+  architectures. When the run publishes, the disk image joins the release if it was built and
+  passed both acceptance jobs; otherwise it is left out like the Linux packages. It is signed
+  ad hoc and not notarised, so the release notes tell users that Gatekeeper asks on first
+  launch: see the macOS section of [packaging/README.md](../packaging/README.md).
 - `windows=false` skips the Windows packages for a dry run of the other platforms; nothing
   can be published without them.
 
@@ -62,7 +66,10 @@ they are not published. The AppImage and Microsoft Store jobs remain disabled.
    its packages, not inside them) holds the covered sources and build instructions. Staging
    fails when the bundle retains a licence text that the notices lack. On macOS the linkage
    manifest describes the executable before signing (`binary_stage: pre-sign`); verify the
-   signed artifact with the release checksums. The Windows build stages the bundle once and
+   signed artifact with the release checksums. The macOS executable is linked through the
+   recorder per architecture (`scripts/build-macos-release.sh`), and
+   `scripts/prepare-macos-native-evidence.py` binds each slice of the universal executable and
+   each library in `Contents/Frameworks` to its recorded build. The Windows build stages the bundle once and
    checks it against the executable before packaging. Publication requires all three packages
    and the `rustpy-<version>-windows-<arch>-native-licenses.zip` asset for each architecture.
 6. **Test installation** on each supported OS and architecture: fresh install, upgrade,

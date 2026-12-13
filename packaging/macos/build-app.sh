@@ -2,16 +2,20 @@
 # Builds RustPy.app from the release binary and packs it into a .dmg (run on macOS).
 #
 # Usage: packaging/macos/build-app.sh [--no-build] [--universal] [--no-dmg] [--icon FILE] [--out DIR]
-#   --no-build   package existing release binaries instead of running cargo build first
-#   --universal  one arm64 + x86_64 binary (lipo); needs both Rust targets:
-#                rustup target add aarch64-apple-darwin x86_64-apple-darwin
+#   --no-build   package the executables and libraries that scripts/build-macos-release.sh
+#                already built (their link evidence directories) instead of building them
+#   --universal  one arm64 + x86_64 app (lipo). Each architecture has to be built on a Mac of
+#                that architecture (scripts/build-macos-release.sh TARGET); with --no-build,
+#                copy both evidence directories into <target dir>/macos-evidence first
 #   --no-dmg     stop after RustPy.app
 #   --icon FILE  use a ready-made .icns instead of rendering packaging/linux/rustpy.svg
 #   --out DIR    output directory (default: <target dir>/macos)
 #
 # Output: DIR/RustPy.app and DIR/RustPy-<version>-<arch>.dmg (arch: arm64, x86_64, universal).
 #
-# The bundle holds Contents/MacOS/rustpy, Contents/bin/rustpy (a command-line launcher
+# The bundle holds Contents/MacOS/rustpy, Contents/Frameworks (the OpenSSL and unixODBC
+# libraries of packaging/macos/native-libraries.json, which the executable loads through its
+# run path @executable_path/../Frameworks), Contents/bin/rustpy (a command-line launcher
 # script to link onto PATH), Contents/PkgInfo, Contents/Info.plist (bundle id, version from
 # Cargo.toml, CFBundleIconFile=rustpy, document types for .py, .pyi and .ipynb so that
 # Finder's "Open With" lists RustPy) and Contents/Resources/rustpy.icns, rendered from the
@@ -22,8 +26,15 @@
 # The .dmg comes from create-dmg (`brew install create-dmg`: Finder layout with an
 # Applications drop link; it scripts Finder unless CI is set) or else from hdiutil.
 #
+# Licence evidence: scripts/prepare-macos-native-evidence.py binds each architecture of the
+# executable to its recorded link and each bundled library to its build, and
+# packaging/stage-native-licenses.py writes DIR/RustPy-<version>-<arch>-native-licenses.zip
+# beside the .dmg (the executable's hash is taken before code signing).
+#
 # Environment:
 #   CARGO_TARGET_DIR   where cargo puts the binaries (default: target)
+#   RUSTPY_MACOS_EVIDENCE  directory of the per-target link evidence
+#                      (default: <target dir>/macos-evidence)
 #   BUNDLE_ID          CFBundleIdentifier (default: dev.rustpy.RustPy)
 #   CODESIGN_IDENTITY  "Developer ID Application: ..." signs the app (hardened runtime) and
 #                      the .dmg; without it the app is ad-hoc signed
@@ -84,28 +95,39 @@ mkdir -p -- "$OUT"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rustpy-app.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 
+MIN_MACOS="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["deployment_target"])' packaging/macos/native-libraries.json)"
+
 # --- 1. binary --------------------------------------------------------------
 if ((UNIVERSAL)); then
-  if ((BUILD)); then
-    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" --target aarch64-apple-darwin
-    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}" --target x86_64-apple-darwin
-  fi
-  command -v lipo >/dev/null 2>&1 || die "lipo not found (Xcode command line tools)"
-  BIN="$WORK/rustpy"
-  lipo -create -output "$BIN" \
-    "$TARGET_DIR/aarch64-apple-darwin/release/rustpy" \
-    "$TARGET_DIR/x86_64-apple-darwin/release/rustpy"
-  lipo -verify_arch arm64 x86_64 "$BIN" || die "lipo did not produce an arm64 + x86_64 binary"
-  echo "Universal binary: $(lipo -archs "$BIN")"
+  TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
   ARCH=universal
 else
-  if ((BUILD)); then
-    cargo build --locked --release -p rustpy --features "${RUSTPY_RELEASE_FEATURES-native-web-preview}"
-  fi
-  BIN="$TARGET_DIR/release/rustpy"
   ARCH="$(uname -m)"
+  case "$ARCH" in
+    arm64) TARGETS=(aarch64-apple-darwin) ;;
+    x86_64) TARGETS=(x86_64-apple-darwin) ;;
+    *) die "unsupported host architecture: $ARCH" ;;
+  esac
 fi
-[[ -x $BIN ]] || die "release binary not found: $BIN (run without --no-build)"
+EVIDENCE_BASE="${RUSTPY_MACOS_EVIDENCE:-$TARGET_DIR/macos-evidence}"
+EVIDENCE=()
+for target in "${TARGETS[@]}"; do
+  if ((BUILD)); then
+    scripts/build-macos-release.sh "$target"
+  fi
+  [[ -f $EVIDENCE_BASE/$target/inventory.json ]] ||
+    die "no link evidence for $target in $EVIDENCE_BASE/$target (build it with scripts/build-macos-release.sh $target on a Mac of that architecture)"
+  EVIDENCE+=("$EVIDENCE_BASE/$target")
+done
+BIN="$WORK/rustpy"
+if ((UNIVERSAL)); then
+  command -v lipo >/dev/null 2>&1 || die "lipo not found (Xcode command line tools)"
+  lipo -create -output "$BIN" "${EVIDENCE[0]}/rustpy" "${EVIDENCE[1]}/rustpy"
+  lipo "$BIN" -verify_arch arm64 x86_64 || die "lipo did not produce an arm64 + x86_64 binary"
+  echo "Universal binary: $(lipo -archs "$BIN")"
+else
+  cp "${EVIDENCE[0]}/rustpy" "$BIN"
+fi
 
 # --- 2. bundle --------------------------------------------------------------
 rm -rf -- "$APP"
@@ -114,6 +136,24 @@ cp "$BIN" "$APP/Contents/MacOS/rustpy"
 cp THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 chmod 755 "$APP/Contents/MacOS/rustpy"
+# The libraries the executable loads through @rpath, each joined from the builds of the
+# architectures. They are already signed ad hoc; a Developer ID signs them again here,
+# before the licence evidence records their bytes.
+mkdir -p "$APP/Contents/Frameworks"
+for library in "${EVIDENCE[0]}"/native/*.dylib; do
+  name="$(basename "$library")"
+  parts=()
+  for evidence in "${EVIDENCE[@]}"; do parts+=("$evidence/native/$name"); done
+  if ((UNIVERSAL)); then
+    lipo -create -output "$APP/Contents/Frameworks/$name" "${parts[@]}"
+  else
+    cp "${parts[0]}" "$APP/Contents/Frameworks/$name"
+  fi
+  chmod 644 "$APP/Contents/Frameworks/$name"
+  if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
+    codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP/Contents/Frameworks/$name"
+  fi
+done
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Command-line launcher in Contents/bin: link it onto PATH
 # (ln -s /Applications/RustPy.app/Contents/bin/rustpy /usr/local/bin/rustpy). It runs the
@@ -195,7 +235,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>11.0</string>
+	<string>${MIN_MACOS}</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
@@ -289,8 +329,19 @@ if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$APP/Contents/Info.plist" >/dev/null
 fi
 
-# Corresponding source and licence evidence for this exact (pre-sign) binary: published
-# beside the .dmg (THIRD-PARTY-NOTICES.txt names it), not inside the bundle.
+# Corresponding source and licence evidence for this exact (pre-sign) binary and the
+# bundled libraries: published beside the .dmg (THIRD-PARTY-NOTICES.txt names it), not
+# inside the bundle.
+if [[ -z ${RUSTPY_NATIVE_RUNTIME_MANIFEST:-} ]]; then
+  MANIFEST_DIR="$TARGET_DIR/macos-evidence/package-$ARCH"
+  rm -rf -- "$MANIFEST_DIR"
+  EVIDENCE_ARGS=()
+  for evidence in "${EVIDENCE[@]}"; do EVIDENCE_ARGS+=(--evidence "$evidence"); done
+  python3 scripts/prepare-macos-native-evidence.py manifest --binary "$APP/Contents/MacOS/rustpy" \
+    --runtime-root "$APP" "${EVIDENCE_ARGS[@]}" --sources "$TARGET_DIR/macos-native/sources" \
+    --output "$MANIFEST_DIR" >/dev/null
+  export RUSTPY_NATIVE_RUNTIME_MANIFEST="$MANIFEST_DIR/runtime-manifest.json"
+fi
 python3 packaging/stage-native-licenses.py --binary-stage pre-sign --binary "$APP/Contents/MacOS/rustpy" --runtime-root "$APP" --output "$OUT/RustPy-$VERSION-$ARCH-native-licenses.zip"
 
 # --- 5. signing -------------------------------------------------------------
@@ -298,7 +349,8 @@ if command -v codesign >/dev/null 2>&1; then
   if [[ -n ${CODESIGN_IDENTITY:-} ]]; then
     codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
   else
-    # Ad-hoc signature: Apple Silicon refuses to run unsigned code.
+    # Ad-hoc signature: Apple Silicon refuses to run unsigned code. The bundled libraries
+    # keep the signatures they already have.
     codesign --force --sign - "$APP"
   fi
 else

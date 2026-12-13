@@ -133,6 +133,33 @@ class QualityRecipes(unittest.TestCase):
         # The package job takes the binary built for this exact commit and target.
         self.assertIn('rustpy-binary-${{ matrix.target }}-${{ github.sha }}', '\n'.join(jobs['package']))
         self.assertIn('-PackageOnly', '\n'.join(jobs['package']))
+        # macOS: each architecture on its own native runner, joined and tested afterwards.
+        build = '\n'.join(jobs['macos-build'])
+        self.assertIn('    if: ${{ inputs.macos }}', jobs['macos-build'])
+        self.assertIn('runner: macos-15\n            target: aarch64-apple-darwin', build)
+        self.assertIn('runner: macos-15-intel\n            target: x86_64-apple-darwin', build)
+        self.assertIn("run: scripts/build-macos-release.sh '${{ matrix.target }}'", build)
+        self.assertNotIn('brew install', text)
+        package = '\n'.join(jobs['macos'])
+        self.assertIn('    needs: macos-build', jobs['macos'])
+        self.assertIn('packaging/macos/build-app.sh --universal --no-build', package)
+        self.assertIn('name: macos-universal', package)
+        self.assertIn('name: macos-native-licenses-universal', package)
+        acceptance = '\n'.join(jobs['macos-acceptance'])
+        self.assertIn('    needs: macos', jobs['macos-acceptance'])
+        self.assertIn('runner: macos-15-intel', acceptance)
+        self.assertIn('scripts/test-macos-package.sh target/macos-assets/RustPy-*-universal.dmg', acceptance)
+        # Evidence and acceptance artifacts never match the release download pattern.
+        for name in ('link-evidence-macos-', 'native-evidence-macos-', 'package-acceptance-macos-'):
+            self.assertIn('name: ' + name, text)
+        publish = '\n'.join(jobs['publish'])
+        self.assertIn('    needs: [package, linux, macos, macos-acceptance]', jobs['publish'])
+        self.assertIn("      RELEASE_MACOS: ${{ needs.macos.result == 'success' && needs.macos-acceptance.result == 'success' }}",
+                      jobs['publish'])
+        self.assertIn('pattern: macos-*', publish)
+        self.assertIn("missing=('Microsoft Store')", publish)
+        self.assertIn('platforms+=(macos)', publish)
+        self.assertIn('not notarised', publish)
 
     def test_sandbox_flatpak_is_built_accepted_and_retained_before_the_snap(self):
         text = (ROOT / '.github/workflows/release.yml').read_text()
