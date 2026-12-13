@@ -123,7 +123,7 @@ BIN="$WORK/rustpy"
 if ((UNIVERSAL)); then
   command -v lipo >/dev/null 2>&1 || die "lipo not found (Xcode command line tools)"
   lipo -create -output "$BIN" "${EVIDENCE[0]}/rustpy" "${EVIDENCE[1]}/rustpy"
-  lipo -verify_arch arm64 x86_64 "$BIN" || die "lipo did not produce an arm64 + x86_64 binary"
+  lipo "$BIN" -verify_arch arm64 x86_64 || die "lipo did not produce an arm64 + x86_64 binary"
   echo "Universal binary: $(lipo -archs "$BIN")"
 else
   cp "${EVIDENCE[0]}/rustpy" "$BIN"
