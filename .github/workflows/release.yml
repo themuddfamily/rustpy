@@ -512,7 +512,7 @@ jobs:
           libraries="$(run --command=ldd "$app" /app/bin/rustpy)"
           echo "$libraries"
           if grep -q 'not found' <<<"$libraries"; then echo 'the runtime lacks a library' >&2; exit 1; fi
-          grep -Eq 'libodbc\.so\.2 => /app/lib/[a-z0-9_]+-linux-gnu/libodbc\.so\.2' <<<"$libraries"
+          grep -Eq 'libodbc\.so\.2 => /app/bin/\.\./lib/[a-z0-9_]+-linux-gnu/libodbc\.so\.2 ' <<<"$libraries"
           # Exported desktop entry, icon and AppStream metadata.
           data="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak"
           desktop="$data/exports/share/applications/$app.desktop"
