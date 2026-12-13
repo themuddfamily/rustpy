@@ -530,6 +530,8 @@ impl IdeApp {
             focus_id(),
             egui::Sense::focusable_noninteractive(),
         );
+        // Screen readers announce this keyboard owner when the bar takes the focus.
+        crate::a11y::name(ui.ctx(), focus.id, crate::i18n::tr_static("Navigation Bar"));
         if state.focused {
             focus.request_focus();
             ui.memory_mut(|m| {

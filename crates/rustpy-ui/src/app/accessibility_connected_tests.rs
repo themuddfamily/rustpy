@@ -245,3 +245,52 @@ fn choice_does_not_announce_behind_settings() {
             && n.label().is_some_and(|s| s.starts_with("Surround With."))));
     output.drop_without_applying_deltas();
 }
+/// Names of the text fields in an AccessKit update; a hint text is not a name, and NVDA
+/// announced the Settings search and Go to Line fields as an unnamed "edit".
+fn text_field_names(update: &egui::accesskit::TreeUpdate) -> Vec<String> {
+    update
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| {
+            matches!(
+                n.role(),
+                egui::accesskit::Role::TextInput
+                    | egui::accesskit::Role::SearchInput
+                    | egui::accesskit::Role::MultilineTextInput
+            )
+        })
+        .map(|n| n.label().unwrap_or_default().to_owned())
+        .collect()
+}
+#[test]
+fn go_to_line_and_settings_search_fields_have_accessible_names() {
+    let (_root, mut app, ctx) = fixture();
+    app.dialog = Dialog::GoToLine(String::new());
+    let mut names = Vec::new();
+    for step in 0..3 {
+        names = text_field_names(&frame(&mut app, &ctx, 0.1 + step as f64 * 0.02, vec![]));
+    }
+    assert!(
+        names.iter().any(|name| name == "[Line] [:column]"),
+        "Go to Line field names: {names:?}"
+    );
+    app.dialog = Dialog::None;
+    for step in 0..3 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.2 + step as f64 * 0.02),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| app.settings_window(ui.ctx()),
+        );
+        names = text_field_names(output.platform_output.accesskit_update.as_ref().unwrap());
+        output.drop_without_applying_deltas();
+    }
+    assert!(
+        names.iter().any(|name| name == "Search settings"),
+        "Settings field names: {names:?}"
+    );
+}

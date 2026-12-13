@@ -1358,6 +1358,8 @@ impl IdeApp {
         let response=egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size(size).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show_modal(ctx, |ui| {
             ui.horizontal(|ui| {
                 let search = ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
+                // The hint is not a name: screen readers announced an unnamed edit field.
+                crate::a11y::name(ui.ctx(), search.id, tr_static("Search settings"));
                 if opened {
                     search.request_focus();
                 }

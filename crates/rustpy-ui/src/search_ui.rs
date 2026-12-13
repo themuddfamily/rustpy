@@ -1846,7 +1846,8 @@ impl SearchEverywhere {
                 };
                 ui.horizontal(|ui| {
                     ui.label("Path scope:");
-                    ui.add(egui::TextEdit::singleline(&mut self.scope_filter).desired_width(160.0).hint_text("directory / path fragment"));
+                    let scope = ui.add(egui::TextEdit::singleline(&mut self.scope_filter).desired_width(160.0).hint_text("directory / path fragment"));
+                    crate::a11y::name(ui.ctx(), scope.id, "Path scope");
                     ui.checkbox(&mut self.preview, "Preview");
                     if let Some(NavItem::File { path, .. } | NavItem::Symbol { path, .. }) = self.items.get(self.selected) {
                         let path = path.clone();
@@ -1860,7 +1861,8 @@ impl SearchEverywhere {
                 });
                 ui.collapsing("Custom abbreviation for selected action or file", |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.abbreviation).desired_width(120.0).hint_text("abbreviation"));
+                        let abbreviation = ui.add(egui::TextEdit::singleline(&mut self.abbreviation).desired_width(120.0).hint_text("abbreviation"));
+                        crate::a11y::name(ui.ctx(), abbreviation.id, "Abbreviation");
                         if ui.button("Bind abbreviation").clicked() {
                             if let Some(item) = self.items.get(self.selected).cloned() {
                                 let alias = self.abbreviation.clone();
@@ -1873,6 +1875,7 @@ impl SearchEverywhere {
                 // traversal moves the keyboard off the query field.
                 let tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text(hint).font(egui::FontId::proportional(15.0)).lock_focus(true).return_key(None));
+                crate::a11y::name(ui.ctx(), resp.id, hint);
                 if self.focus || tab {
                     resp.request_focus();
                     self.focus = !ui.is_visible();
