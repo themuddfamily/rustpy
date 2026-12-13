@@ -91,6 +91,7 @@ function Say([string]$Line) { $Summary.Add($Line); Write-Host $Line }
 function Add-Check([string]$Part, [string]$Name, [string]$Status, [string]$Detail = '') {
     $Checks.Add([ordered]@{ part = $Part; name = $Name; status = $Status; detail = (Clean-Text $Detail) })
     if ($Status -eq 'fail') { $script:Fails++ }
+    # 'warn': a departure from Windows conventions that does not block NVDA users; reported, not failed.
     $Tag = $Status.ToUpperInvariant().PadRight(5)
     if ($Detail) { Say "$Tag $Name ($Detail)" } else { Say "$Tag $Name" }
 }
@@ -466,9 +467,9 @@ $UiaProps = @(
     [System.Windows.Automation.RangeValuePattern]::ValueProperty
 )
 $Interactive = @('Button', 'CheckBox', 'ComboBox', 'Edit', 'Hyperlink', 'ListItem', 'MenuItem', 'RadioButton', 'Slider', 'Spinner', 'TabItem', 'TreeItem', 'SplitButton', 'DataItem')
-function Cached($El, $Prop) {
+function Cached($El, $Prop, [bool]$IgnoreDefault = $true) {
     try {
-        $V = $El.GetCachedPropertyValue($Prop, $true)
+        $V = $El.GetCachedPropertyValue($Prop, $IgnoreDefault)
         if ($V -eq [System.Windows.Automation.AutomationElement]::NotSupported) { return $null }
         return $V
     } catch { return $null }
@@ -481,10 +482,10 @@ function Describe-Element($El, [switch]$Cache) {
             $Ct = Cached $El ([System.Windows.Automation.AutomationElement]::ControlTypeProperty)
             $D.role = if ($Ct) { $Ct.ProgrammaticName -replace '^ControlType\.', '' } else { '?' }
             $D.name = "$(Cached $El ([System.Windows.Automation.AutomationElement]::NameProperty))"
-            $D.focusable = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty))
-            $D.focused = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty))
-            $D.enabled = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsEnabledProperty))
-            $D.offscreen = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsOffscreenProperty))
+            $D.focusable = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty) $false)
+            $D.focused = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty) $false)
+            $D.enabled = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsEnabledProperty) $false)
+            $D.offscreen = [bool](Cached $El ([System.Windows.Automation.AutomationElement]::IsOffscreenProperty) $false)
             $D.id = "$(Cached $El ([System.Windows.Automation.AutomationElement]::AutomationIdProperty))"
             $D.help = "$(Cached $El ([System.Windows.Automation.AutomationElement]::HelpTextProperty))"
             $D.shortcut = "$(Cached $El ([System.Windows.Automation.AutomationElement]::AcceleratorKeyProperty))$(Cached $El ([System.Windows.Automation.AutomationElement]::AccessKeyProperty))"
@@ -579,7 +580,8 @@ function Save-Shot([IntPtr]$Hwnd, [string]$Name) {
 # ---------------------------------------------------------------------------------------------
 # RustPy launch with an isolated configuration.
 $Project = Join-Path $Work 'project'
-function New-Fixture {
+function New-Fixture([string]$Path) {
+    $script:Project = $Path
     New-Item -ItemType Directory -Force -Path (Join-Path $Project 'pkg') | Out-Null
     [IO.File]::WriteAllText((Join-Path $Project 'main.py'), "def greet(name):`n    return 'Hello ' + name`n`n`nprint(greet('NVDA'))`n")
     [IO.File]::WriteAllText((Join-Path $Project 'util.py'), "VALUE = 42`n")
@@ -803,7 +805,8 @@ function Ensure-Foreground {
 # hold (at least $Settle, at most $Timeout seconds). Never types into another program's window.
 function Stop-At {
     param([string]$Label, [string[]]$Keys = @(), [string]$Text = '', [string[]]$Expect = @(), [hashtable]$Focus = @{},
-          [double]$Settle = 1.0, [double]$Timeout = $StepTimeout, [switch]$Quiet, [switch]$Info, [string]$Shot = '')
+          [double]$Settle = 1.0, [double]$Timeout = $StepTimeout, [switch]$Quiet, [switch]$Info, [string]$Shot = '',
+          [switch]$SpeaksFocus)
     if ($script:Aborted) { return $null }
     if ($script:IdeProcess.HasExited) { $script:Aborted = "RustPy exited before '$Label'"; Add-Check 'B' $script:Aborted 'fail'; return $null }
     foreach ($K in $Keys) {
@@ -825,6 +828,10 @@ function Stop-At {
         $F = Focused-Element
         $OkSpeech = $true
         if ($UseSpeech) { foreach ($E in $Expect) { if (-not @($Speech | Where-Object { $_ -match $E }).Count) { $OkSpeech = $false } } }
+        # The newly focused control's own name must have been spoken.
+        if ($UseSpeech -and $SpeaksFocus) {
+            if (-not $F -or -not "$($F.name)".Trim() -or -not @($Speech | Where-Object { $_ -match [regex]::Escape("$($F.name)".Trim()) }).Count) { $OkSpeech = $false }
+        }
         $OkFocus = $true
         foreach ($K in $Focus.Keys) { if (-not $F -or "$($F[$K])" -notmatch $Focus[$K]) { $OkFocus = $false } }
         $Elapsed = ((Get-Date) - $Start).TotalSeconds
@@ -874,7 +881,6 @@ try {
     try { $VersionText = (& $script:Exe --version 2>&1 | Out-String).Trim() } catch { $VersionText = "$_" }
     $Results.rustpy.version = (Clean-Text $VersionText)
     Say "RustPy under test: $VersionText ($($Resolved.Source.kind) $($Resolved.Source.release) $($Resolved.Source.asset))"
-    New-Fixture
     Say "Work folder: $(Clean-Text $Work)"
     Say ""
 
@@ -891,8 +897,9 @@ try {
         'key 1 alt', 'wait 1.5', 'mark project-tool-window', 'wait 1',
         'key 7 alt', 'wait 1.5', 'mark structure-tool-window', 'wait 1',
         'key F12 alt', 'wait 4', 'mark terminal', 'wait 1',
-        'key Z ctrl', 'wait 0.5', 'key Escape', 'wait 1', 'mark end'
+        'typefast exit', 'key Enter', 'wait 3', 'key Escape', 'wait 1', 'mark end'
     )
+    New-Fixture (Join-Path $Work 'project-a')
     $ScriptPath = Join-Path $Work 'tour.txt'
     [IO.File]::WriteAllText($ScriptPath, ($Tour -join "`n") + "`n")
     Copy-Item -LiteralPath $ScriptPath -Destination (Join-Path $Bundle 'part-a-input-script.txt')
@@ -981,6 +988,7 @@ try {
         Add-Check 'B' 'NVDA speech checks (-SkipNvda)' 'skip'
     }
 
+    New-Fixture (Join-Path $Work 'project')
     $Proc = Start-Ide 'b' @() @{}
     $script:IdeProcess = $Proc
     $script:IdeRoot = $Proc.Id
@@ -1016,15 +1024,26 @@ try {
     Stop-At -Label 'editor: undo typing' -Keys @('ctrl+z', 'ctrl+z', 'ctrl+z') -Quiet | Out-Null
 
     # Project tree.
-    Stop-At -Label 'Alt+1 focuses the Project tree (selected row spoken)' -Keys @('alt+1') -Expect @('main\.py') -Focus @{ name = 'main\.py' } -Shot 'b-02-project-tree' | Out-Null
-    Stop-At -Label 'Project tree: Down announces the next row' -Keys @('Down') -Expect @('util\.py|pkg') | Out-Null
-    Stop-At -Label 'Project tree: Up announces the previous row' -Keys @('Up') -Expect @('main\.py|pkg|project') | Out-Null
+    $Row = Stop-At -Label 'Alt+1 focuses the Project tree (selected row spoken)' -Keys @('alt+1') -Focus @{ role = 'TreeItem' } -SpeaksFocus -Shot 'b-02-project-tree'
+    $Next = Stop-At -Label 'Project tree: Down announces the next row' -Keys @('Down') -Focus @{ role = 'TreeItem' } -SpeaksFocus
+    if ($Row -and $Next -and $Row.focus -and $Next.focus) { Check 'B' ("$($Row.focus.name)" -ne "$($Next.focus.name)") 'Project tree: Down moves to another row' "'$($Row.focus.name)' -> '$($Next.focus.name)'" }
+    Stop-At -Label 'Project tree: Up announces the previous row' -Keys @('Up') -Focus @{ role = 'TreeItem'; name = [regex]::Escape("$($Row.focus.name)") } -SpeaksFocus | Out-Null
     Stop-At -Label 'Escape returns to the editor' -Keys @('Escape') -Focus @{ name = 'source editor' } -Quiet | Out-Null
 
     # Menu bar.
     Stop-At -Label 'Alt+F opens the File menu (menu spoken)' -Keys @('alt+f') -Expect @('file') -Settle 1.5 -Shot 'b-03-file-menu' | Out-Null
-    [void](Dump-Uia 'b-file-menu' (Ide-Pids $Proc.Id))
-    Stop-At -Label 'File menu: Down moves to a menu item (item spoken)' -Keys @('Down') -Expect @('menu item|new|open') -Info | Out-Null
+    $Menu = Dump-Uia 'b-file-menu' (Ide-Pids $Proc.Id)
+    $MenuRoles = ($Menu.Text -match "\[MenuItem\] 'Open File") -and ($Menu.Text -match "\[(MenuBar|Menu)\] '(?!System)")
+    $FileNode = [regex]::Match($Menu.Text, "\[[A-Za-z]+\] 'File'[^\r\n]*").Value
+    if ($MenuRoles) { Add-Check 'B' 'the menu bar and the open File menu are exposed as menu bar / menu / menu items' 'pass' }
+    else { Add-Check 'B' 'the menu bar and the open File menu are exposed as menu bar / menu / menu items' 'warn' "UI Automation shows the menu title as $FileNode and the open menu's entries as buttons in an unnamed container; NVDA says 'File button'" }
+    $Item = Stop-At -Label 'File menu: Down moves to the first menu item' -Keys @('Down') -Settle 1 -Timeout 4 -Quiet
+    if ($Item) {
+        $InMenu = $Item.focus -and "$($Item.focus.name)" -match '^Open File'
+        $Said = (@($Item.speech) | Select-Object -First 3) -join ' | '
+        if ($InMenu) { Add-Check 'B' 'File menu: Down moves into the open menu' 'pass' "focus [$($Item.focus.role)] '$($Item.focus.name)'; NVDA: $Said" }
+        else { Add-Check 'B' 'File menu: Down moves into the open menu' 'warn' "focus went to [$($Item.focus.role)] '$($Item.focus.name)' instead; NVDA: $Said" }
+    }
     Stop-At -Label 'Escape closes the File menu' -Keys @('Escape', 'sleep:0.3', 'Escape') -Focus @{ name = 'source editor' } -Quiet | Out-Null
 
     # Find Action.
@@ -1088,10 +1107,20 @@ try {
     $Results.unnamed_controls = @($Distinct.Values)
     Check 'B' (-not $Distinct.Count) 'no unnamed interactive or focusable control in the UI Automation dumps' "$($Distinct.Count) found$(if ($Distinct.Count) { ': ' + ((@($Distinct.Values) | Select-Object -First 8 | ForEach-Object { "[$($_.role)] in $($_.dump) at $($_.path)" }) -join '; ') })"
 
-    # Close the window as a user does (WM_CLOSE); it must exit cleanly with no child left.
+    # Terminal, then close the window as a user does (WM_CLOSE): RustPy asks before it ends the
+    # running shell; the dialog must be spoken and keyboard-operable, and the IDE must exit with
+    # code 0 leaving no child process.
+    Stop-At -Label 'Alt+F12 opens the terminal (spoken)' -Keys @('alt+F12') -Expect @('terminal') -Settle 3 -Timeout 15 -Shot 'b-09-terminal' | Out-Null
     Remember-Descendants $Proc.Id
     $Closed = Get-Date
     [void][RustPyNvdaQa.Native]::PostMessage($Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    for ($I = 0; $I -lt 12 -and -not $Proc.HasExited; $I++) { Start-Sleep -Milliseconds 250 }
+    if (-not $Proc.HasExited) {
+        $Ask = Stop-At -Label 'closing with a running terminal asks first (dialog and default button spoken)' -Expect @('exit rustpy|terminate') -Focus @{ name = 'terminate and exit' } -Settle 1 -Timeout 10 -Shot 'b-10-exit-dialog'
+        [void](Dump-Uia 'b-exit-dialog' (Ide-Pids $Proc.Id))
+        if ($Ask -and $Ask.focus -and "$($Ask.focus.name)" -match 'terminate and exit') { Stop-At -Label 'Space on Terminate and Exit' -Keys @('space') -Settle 0.5 -Timeout 2 -Quiet | Out-Null }
+        else { [void][RustPyNvdaQa.Native]::PostMessage($Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+    }
     for ($I = 0; $I -lt 120 -and -not $Proc.HasExited; $I++) { Start-Sleep -Milliseconds 250 }
     if ($Proc.HasExited) {
         Check 'B' ($Proc.ExitCode -eq 0) 'closing the window exits RustPy with code 0' "exit code $($Proc.ExitCode) after $([math]::Round(((Get-Date) - $Closed).TotalSeconds, 1)) s"
@@ -1122,18 +1151,25 @@ try {
     $Results.finished = (Get-Date).ToString('s')
     $Results.checks = $Checks
     $Results.stops = $Stops
-    $Counts = @{ pass = 0; fail = 0; skip = 0; info = 0 }
+    $Counts = @{ pass = 0; fail = 0; skip = 0; info = 0; warn = 0 }
     foreach ($C in $Checks) { $Counts[$C.status]++ }
     $Results.totals = $Counts
     $Results.result = if ($script:Fails) { 'fail' } else { 'pass' }
     Write-Utf8 (Join-Path $Bundle 'results.json') ($Results | ConvertTo-Json -Depth 8)
     Say ""
-    Say ("RESULT: " + $(if ($script:Fails) { "$($script:Fails) check(s) FAILED" } else { 'all checks passed' }) + " ($($Counts.pass) passed, $($Counts.skip) skipped, $($Counts.info) informational)")
+    Say ("RESULT: " + $(if ($script:Fails) { "$($script:Fails) check(s) FAILED" } else { 'all checks passed' }) + " ($($Counts.pass) passed, $($Counts.warn) warnings, $($Counts.skip) skipped, $($Counts.info) informational)")
     Write-Utf8 (Join-Path $Bundle 'summary.txt') ($Summary -join "`r`n")
     $Zip = "$Bundle.zip"
     try {
         if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
-        [IO.Compression.ZipFile]::CreateFromDirectory($Bundle, $Zip)
+        # Entry names with forward slashes (CreateFromDirectory on .NET Framework writes backslashes).
+        $Archive = [IO.Compression.ZipFile]::Open($Zip, 'Create')
+        try {
+            foreach ($F in Get-ChildItem -LiteralPath $Bundle -Recurse -File) {
+                $Entry = $F.FullName.Substring($Bundle.Length + 1).Replace('\', '/')
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Archive, $F.FullName, $Entry)
+            }
+        } finally { $Archive.Dispose() }
         Write-Host ""
         Write-Host "Send back this file: $Zip"
     } catch { Write-Host "Could not create the zip ($_); send the folder $Bundle instead." }

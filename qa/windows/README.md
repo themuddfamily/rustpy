@@ -1,7 +1,8 @@
 # Windows acceptance packs
 
 Hand-run checks of RustPy's Windows-only behaviour on a real Windows 10/11 host.
-Each pack is a folder with cross-built helper executables and a PowerShell
+The GUI and NVDA check below needs only its two script files. Each numbered
+pack is a folder with cross-built helper executables and a PowerShell
 script. The script computes the expected answer from Windows itself (registry,
 `py`, the browsers, Windows Installer), runs RustPy's real code through the
 helpers, prints `PASS`/`FAIL`/`SKIP` lines and saves a summary and a JSON
@@ -9,6 +10,105 @@ report next to itself. Nothing persistent changes outside the script's own
 temporary folder, which is deleted at the end.
 
 Run from a normal (non-admin) PowerShell window in the pack folder.
+
+## GUI and NVDA screen-reader acceptance
+
+Files: `run-nvda-acceptance.bat` and `run-nvda-acceptance.ps1` (no pack to
+build: the script downloads what it needs). It checks the interactive GUI and
+the screen reader on a real Windows desktop and writes one zip to send back.
+
+### How to run it (owner's PC)
+
+1. Download `run-nvda-acceptance.bat` and `run-nvda-acceptance.ps1` from the
+   `qa/windows` folder on GitHub into the same folder (for example
+   `Downloads`). If Windows asks whether to run the .bat file, choose Run.
+2. Quit NVDA if it is running (NVDA+Q). The script starts its own private
+   copy and refuses to run while another NVDA is active.
+3. Double-click `run-nvda-acceptance.bat`. It takes about five minutes; a
+   RustPy window opens and is driven by the script. Do not use the keyboard or
+   mouse until the console says it has finished. Nothing is heard: the private
+   NVDA uses its silent synthesizer and only logs what it would say.
+4. Send back the zip whose path is printed at the end
+   (`Desktop\rustpy-nvda-acceptance-<date>.zip`).
+
+From a PowerShell window the same run is
+
+    powershell -ExecutionPolicy Bypass -File .\run-nvda-acceptance.ps1
+
+| Option | Effect |
+| --- | --- |
+| `-RustPy <zip, folder or rustpy.exe>` | test this build (default: the latest release's portable zip for the machine's architecture, checked against the release's `SHA256SUMS`) |
+| `-OutputDir <dir>` | where the result folder and zip go (default: the Desktop) |
+| `-SkipNvda` | no NVDA: the GUI and UI Automation checks only (also the way to run it while your own NVDA is on) |
+| `-KeepNvda` | keep the portable NVDA folder for manual checks |
+| `-Audible` | let the private NVDA speak with its default voice |
+| `-NvdaInstaller <exe>` | use an already downloaded `nvda_2026.3.2.exe` (the SHA-256 must match) |
+
+Exit code 0: all checks passed; 1: a check failed; 2: the run could not be set
+up (for example no download); 3: refused because NVDA is running.
+
+### What it checks
+
+- **Part A, GUI.** RustPy starts with a fresh `RUSTPY_CONFIG_DIR` (and system
+  and log folders) on a throw-away project of three files; the script waits for
+  the main window through UI Automation and replays a tour with RustPy's own
+  `--input-script`: Find Action, Settings, Go to File, opening a file, typing,
+  the completion popup, the File menu, the Project and Structure tool windows
+  and the terminal. Each `mark` of the script appears in RustPy's performance
+  trace, and the script takes a screenshot of the window at that moment. RustPy
+  must take its own final screenshot, exit by itself with code 0 and leave no
+  child process (the terminal's shell included). Windows build, display scale
+  and DPI, graphics adapter and the OpenGL version, renderer and vendor that
+  RustPy logged are recorded.
+- **Part B, accessibility.** A portable NVDA 2026.3.2 (installer downloaded
+  from NV Access's GitHub release, SHA-256 pinned) is created in the work
+  folder with `--create-portable-silent` and run with a private configuration
+  (`-c`, silent synthesizer, no braille, no mouse tracking, no update check),
+  `--log-file`, log level input/output (`-l 12`, which logs every
+  `Speaking [...]` sequence), `--no-sr-flag` (the system screen-reader flag
+  is left alone) and `--disable-addons`. RustPy starts again and the script
+  moves the focus with real key presses (`SendInput`), only while the RustPy
+  window is in front: the editor (line reading, typed characters), the Project
+  tree, the File menu (Alt+F), Find Action, Settings (search field, the
+  Accessibility page, the check boxes and combo boxes on the way, the
+  "Test notification announcement" button and the notification it announces
+  through a live region, Shift+Tab staying inside the modal dialog) and Go to
+  Line. For each stop it records what NVDA spoke and what UI Automation reports
+  as focused (role, name, toggle state, value) and checks the expected name,
+  role and state phrases. It dumps the UI Automation tree (names, control
+  types, states, shortcuts) of the main window and of the File menu, Find
+  Action, Settings and Go to Line, and fails on any focusable or interactive
+  control without a name. Closing the window (`WM_CLOSE`) must exit RustPy with
+  code 0 and leave no child process. The portable NVDA is quit with its own
+  `-q` and deleted.
+
+The zip holds `results.json` (every check with pass/fail, every stop with its
+speech and focus, machine information), `summary.txt` (the console output),
+`nvda.log`, `uia-*.txt`, `screenshots/*.png`, RustPy's logs
+(`rustpy-a.log`, `rustpy-b.log`) and the input script. Work files live in
+`C:\Users\Public\rustpy-nvda-acceptance-*` so that window titles, logs and
+screenshots do not contain your user name; your user name, profile path and
+computer name are replaced in the text files. The folder is deleted at the end.
+
+### On GitHub Actions
+
+`.github/workflows/windows-acceptance.yml` (Actions > Windows acceptance > Run
+workflow) runs the same `.bat` under Windows PowerShell 5.1 on `windows-2025`
+and `windows-11-arm`, against the latest release or, with `run_id`, the Windows
+package artifact of a release-workflow run or CI's x64 test package, and keeps
+the zip as an artifact. Hosted runners have no OpenGL 2 driver, so that
+workflow alone places Mesa's llvmpipe `opengl32.dll` beside `rustpy.exe`.
+
+### What only a person can judge
+
+The script proves that NVDA receives names, roles, states and announcements;
+it cannot judge whether the spoken output is pleasant and efficient to work
+with (verbosity, order, repetition), how fast it feels with a real voice,
+braille output, NVDA's browse/review cursors and object navigation, high
+contrast and magnification, or the GPU-rendered window on real hardware and
+high-DPI monitors (the hosted runners draw with software OpenGL at 100%). An
+owner's run on a PC adds the real graphics driver, display scale and keyboard
+layout; listening with `-Audible -KeepNvda` covers the rest.
 
 ## Pack 1: interpreter discovery
 

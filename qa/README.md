@@ -77,4 +77,20 @@ speech-dispatcher-espeak-ng python3-gi gir1.2-atspi-2.0 xvfb xdotool` (openbox o
 
     TMPDIR=/path/to/scratch qa/accessibility/orca_acceptance.sh
 
-NVDA (Windows) and VoiceOver (macOS) are not covered.
+## Screen-reader acceptance (NVDA, Windows)
+
+`qa/windows/run-nvda-acceptance.ps1` (double-click `run-nvda-acceptance.bat`) runs the
+release build (or `-RustPy <zip|folder|exe>`) on a real Windows desktop with a private,
+portable NVDA whose speech is silent and logged (`Speaking [...]` lines at log level
+input/output). Real key presses move the focus through the editor, the Project tree, the
+File menu, Find Action, Settings (check boxes, combo boxes, the "Test notification
+announcement" live region, modal Shift+Tab) and Go to Line; each stop records NVDA's speech
+and the UI Automation focus, and the UI Automation trees of the window and its dialogs are
+dumped and audited for unnamed controls. The same run first replays a GUI tour with
+`--input-script` and screenshots. It writes one zip to send back;
+`.github/workflows/windows-acceptance.yml` runs it on hosted Windows x64 and ARM64 runners
+(dispatch only). See [windows/README.md](windows/README.md#gui-and-nvda-screen-reader-acceptance)
+for the steps and for what still needs a person (listening quality, braille, real GPU and
+high-DPI displays).
+
+VoiceOver (macOS) is not covered.
