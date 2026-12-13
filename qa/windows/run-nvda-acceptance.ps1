@@ -74,6 +74,7 @@ $NvdaUrls = @(
     "https://download.nvaccess.org/releases/$NvdaVersion/nvda_$NvdaVersion.exe"
 )
 $StepTimeout = 12
+$TabTimeout = 2
 
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -198,6 +199,7 @@ public static class Native {
         finally { if (attached) AttachThreadInput(me, fgThread, false); }
         return GetForegroundWindow() == hwnd;
     }
+    public static void MinimizeRestore(IntPtr hwnd) { ShowWindow(hwnd, 6); System.Threading.Thread.Sleep(300); ShowWindow(hwnd, 9); }
     public static bool ScreenReaderFlag() { bool on = false; SystemParametersInfo(0x0046, 0, ref on, 0); return on; }
 
     static INPUT Key(ushort vk, bool up) {
@@ -362,7 +364,8 @@ function Remember-Descendants([int]$Root) {
     foreach ($P in (Get-Descendants $Root)) {
         $Key = "$($P.ProcessId)@$($P.CreationDate.Ticks)"
         if (-not $script:SeenDescendants.ContainsKey($Key)) {
-            $script:SeenDescendants[$Key] = [ordered]@{ pid = [int]$P.ProcessId; name = "$($P.Name)"; created = $P.CreationDate }
+            $Line = "$($P.CommandLine)"; if ($Line.Length -gt 240) { $Line = $Line.Substring(0, 240) + '...' }
+            $script:SeenDescendants[$Key] = [ordered]@{ pid = [int]$P.ProcessId; name = "$($P.Name)"; created = $P.CreationDate; command = (Clean-Text $Line) }
         }
     }
 }
@@ -632,7 +635,9 @@ function Wait-Window([System.Diagnostics.Process]$Proc, [int]$Seconds) {
     while ((Get-Date) -lt $Deadline) {
         $Pids = Ide-Pids $Proc.Id
         foreach ($H in [RustPyNvdaQa.Native]::VisibleWindowsOf($Pids)) {
-            if ([RustPyNvdaQa.Native]::Title($H)) { return $H }
+            # The IDE's own window (a child process's console window can be visible too).
+            $Owner = Get-Process -Id ([RustPyNvdaQa.Native]::PidOf($H)) -ErrorAction SilentlyContinue
+            if ($Owner -and $Owner.ProcessName -eq 'rustpy' -and [RustPyNvdaQa.Native]::Title($H)) { return $H }
         }
         if ($Proc.HasExited) { return [IntPtr]::Zero }
         Start-Sleep -Milliseconds 250
@@ -791,9 +796,12 @@ $script:IdeRoot = 0
 $script:Aborted = $null
 function Ensure-Foreground {
     $Pids = Ide-Pids $script:IdeRoot
-    for ($Try = 0; $Try -lt 10; $Try++) {
+    for ($Try = 0; $Try -lt 30; $Try++) {
         if ($Pids -contains [RustPyNvdaQa.Native]::ForegroundPid()) { return $true }
-        if ([RustPyNvdaQa.Native]::IsWindow($script:IdeHwnd)) { [void][RustPyNvdaQa.Native]::Activate($script:IdeHwnd) }
+        if ([RustPyNvdaQa.Native]::IsWindow($script:IdeHwnd)) {
+            if ($Try -eq 15) { [RustPyNvdaQa.Native]::MinimizeRestore($script:IdeHwnd) }
+            [void][RustPyNvdaQa.Native]::Activate($script:IdeHwnd)
+        }
         Start-Sleep -Milliseconds 300
     }
     if ($env:GITHUB_ACTIONS -ne 'true' -and [Environment]::UserInteractive) {
@@ -810,9 +818,10 @@ function Ensure-Foreground {
 # hold (at least $Settle, at most $Timeout seconds). Never types into another program's window.
 function Stop-At {
     param([string]$Label, [string[]]$Keys = @(), [string]$Text = '', [string[]]$Expect = @(), [hashtable]$Focus = @{},
-          [double]$Settle = 1.0, [double]$Timeout = $StepTimeout, [switch]$Quiet, [switch]$Info, [string]$Shot = '',
+          [double]$Settle = 1.0, [double]$Timeout = 0, [switch]$Quiet, [switch]$Info, [string]$Shot = '',
           [switch]$SpeaksFocus)
     if ($script:Aborted) { return $null }
+    if ($Timeout -le 0) { $Timeout = $script:StepTimeout }
     if ($script:IdeProcess.HasExited) { $script:Aborted = "RustPy exited before '$Label'"; Add-Check 'B' $script:Aborted 'fail'; return $null }
     foreach ($K in $Keys) {
         if ($K -like 'sleep:*') { Start-Sleep -Milliseconds ([int]([double]$K.Substring(6) * 1000)); continue }
@@ -859,7 +868,7 @@ function Stop-At {
 # Presses a key until the UI Automation focus's $Field matches $Pattern (keyboard reachability).
 function Seek-Focus([string]$Label, [string]$Pattern, [int]$Limit = 40, [string]$Key = 'Tab', [string]$Field = 'name') {
     for ($I = 1; $I -le $Limit; $I++) {
-        $Rec = Stop-At -Label "${Label}: $Key #$I" -Keys @($Key) -Focus @{ $Field = $Pattern } -Settle 0.5 -Timeout 2 -Quiet
+        $Rec = Stop-At -Label "${Label}: $Key #$I" -Keys @($Key) -Focus @{ $Field = $Pattern } -Settle 0.5 -Timeout $script:TabTimeout -Quiet
         if (-not $Rec) { return $null }
         if ($Rec.focus -and "$($Rec.focus[$Field])" -match $Pattern) { return $Rec }
     }
@@ -924,7 +933,9 @@ try {
         $Results.part_a_window = [ordered]@{ title = (Clean-Text ([RustPyNvdaQa.Native]::Title($Hwnd))); class = [RustPyNvdaQa.Native]::ClassOf($Hwnd); dpi = [RustPyNvdaQa.Native]::GetDpiForWindow($Hwnd) }
         $Offset = 0
         $Deadline = (Get-Date).AddSeconds(260)
-        while (-not $Proc.HasExited -and (Get-Date) -lt $Deadline) {
+        $LastPass = $false
+        while (-not $LastPass) {
+            $LastPass = $Proc.HasExited -or (Get-Date) -ge $Deadline
             Remember-Descendants $Proc.Id
             if (Test-Path -LiteralPath $Trace) {
                 $Text = Read-Shared $Trace
@@ -961,12 +972,13 @@ try {
     Start-Sleep -Seconds 3
     $Left = @(Get-LiveDescendants)
     Check 'A' (-not $Left.Count) 'no RustPy child process is left after exit' "$(@($script:SeenDescendants.Values).Count) child process(es) seen during the run$(if ($Left.Count) { '; still running: ' + ($Left -join ', ') })"
-    $Results.part_a_children = @($script:SeenDescendants.Values | ForEach-Object { "$($_.name)" })
+    $Results.part_a_children = @($script:SeenDescendants.Values | ForEach-Object { $_.command })
     foreach ($Name in $Left) { if ($Name -match '\((\d+)\)$') { try { Stop-Process -Id ([int]$Matches[1]) -Force } catch {} } }
     $LogA = Copy-Log 'a'
     $FactsA = Log-Facts $LogA 'A'
     $Results.part_a_log = $FactsA
     Check 'A' (-not @($FactsA.panics).Count) 'no panic in the RustPy log' (@($FactsA.panics) -join ' | ')
+    if ("$($FactsA.gl_renderer)" -match 'softpipe') { $script:StepTimeout = 30; $script:TabTimeout = 6; Say "Slow software renderer: step timeouts raised." }
     Say "OpenGL: $($FactsA.gl_version) $($FactsA.gl_renderer) ($($FactsA.gl_vendor))$(if ($FactsA.software_rendering_retry) { '; the GPU context failed first and RustPy retried with software rendering' })"
     if ($FactsA.no_opengl2) {
         Say "NOTE: this machine offers no OpenGL 2.0 driver ($($FactsA.gl_renderer) $($FactsA.gl_version)), which RustPy needs to draw its window."
@@ -1144,6 +1156,7 @@ try {
     $Left = @(Get-LiveDescendants)
     Check 'B' (-not $Left.Count) 'no RustPy child process is left after closing' $(if ($Left.Count) { 'still running: ' + ($Left -join ', ') })
     foreach ($Name in $Left) { if ($Name -match '\((\d+)\)$') { try { Stop-Process -Id ([int]$Matches[1]) -Force } catch {} } }
+    $Results.part_b_children = @($script:SeenDescendants.Values | ForEach-Object { $_.command })
     $LogB = Copy-Log 'b'
     $Results.part_b_log = Log-Facts $LogB 'B'
     Check 'B' (-not @($Results.part_b_log.panics).Count) 'no panic in the RustPy log' (@($Results.part_b_log.panics) -join ' | ')
