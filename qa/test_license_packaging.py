@@ -133,7 +133,8 @@ class LicensePackagingTests(unittest.TestCase):
         for recipe, binary in [('packaging/linux/build-tar.sh', '"$stage/rustpy"'),
                                ('packaging/linux/build-deb.sh', '"$STAGE_BIN_DIR/rustpy"'),
                                ('packaging/linux/build-rpm.sh', '"$STAGE_BIN_DIR/rustpy"'),
-                               ('packaging/linux/snap/snapcraft.yaml', '"$CRAFT_PRIME/bin/rustpy"')]:
+                               ('packaging/linux/snap/snapcraft.yaml', '"$CRAFT_PRIME/bin/rustpy"'),
+                               ('packaging/linux/flatpak/build-flatpak.sh', '"$BUILD_DIR/files/bin/rustpy"')]:
             source = (ROOT / recipe).read_text()
             with self.subTest(recipe=recipe):
                 manifest = source.index('linux_native_manifest ')
@@ -152,6 +153,29 @@ class LicensePackagingTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
         self.assertIn("run: scripts/build-linux-release.sh '${{ matrix.target }}'", workflow)
         self.assertNotIn('cargo build --locked --release -p rustpy --target ${{ matrix.target }}', workflow)
+
+    def test_flatpak_ships_the_host_linked_executable_unchanged(self):
+        recipe = (ROOT / 'packaging/linux/flatpak/build-flatpak.sh').read_text()
+        manifest = (ROOT / 'packaging/linux/flatpak/dev.rustpy.RustPy.yml').read_text()
+        # Linked on the Ubuntu host through the recorder, with a run path to the carried unixODBC.
+        self.assertIn('RUNPATH="\\$ORIGIN/../lib/$MULTIARCH"', recipe)
+        self.assertIn('RUSTPY_RELEASE_LINK_ARGS="-Wl,--disable-new-dtags,-rpath,$RUNPATH" scripts/build-linux-release.sh', recipe)
+        self.assertIn('Library rpath: [$RUNPATH]', recipe)
+        self.assertIn('cp -a -- "$LIBDIR/$library" "$APP/lib/$MULTIARCH/"', recipe)
+        self.assertIn('LIBDIR="/usr/lib/$MULTIARCH"', recipe)
+        # The manifest compiles nothing and keeps the staged bytes (no strip, no debuginfo split).
+        self.assertNotIn('cargo', manifest)
+        self.assertNotIn('rust-stable', manifest)
+        self.assertIn("runtime-version: '49'", manifest)
+        self.assertIn('      strip: false\n      no-debuginfo: true\n', manifest)
+        self.assertIn('      - cp -a bin lib share /app/\n', manifest)
+        self.assertIn('      - rustpy-app.json\n', manifest)
+        self.assertIn('/packaging/linux/flatpak/rustpy-app.json', (ROOT / '.gitignore').read_text().splitlines())
+        # The gate reads the tree flatpak-builder finished, before any bundle exists.
+        self.assertLess(recipe.index('flatpak-builder "${ARGS[@]}"'), recipe.index('linux_native_manifest '))
+        self.assertLess(recipe.index('cmp -s -- "$APP/bin/rustpy" "$BUILD_DIR/files/bin/rustpy"'), recipe.index('linux_native_manifest '))
+        self.assertLess(recipe.index('stage-native-licenses.py --binary'), recipe.index('flatpak build-bundle'))
+        self.assertIn('--runtime-root "$BUILD_DIR/files"', recipe)
 
     def test_installers_carry_notices_but_not_the_evidence_bundle(self):
         for recipe in ['packaging/windows/rustpy.iss', 'packaging/windows/rustpy.wxs', 'crates/rustpy/Cargo.toml',

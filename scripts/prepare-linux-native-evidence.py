@@ -621,7 +621,10 @@ def main():
                                           'package with your modifications for the same architecture, then replace the files\n'
                                           'listed for this component: unpack the package (unsquashfs for a Snap), copy the\n'
                                           'rebuilt library over the original, and run RustPy from the unpacked tree (for a\n'
-                                          'Snap: snap try). RustPy loads the library by its soname and needs no relinking.\n'),
+                                          'Snap: snap try; for a Flatpak: copy the installed files/ tree shown by flatpak info\n'
+                                          '--show-location, replace the library in it and run bin/rustpy from the copy, which\n'
+                                          'finds it through its run path). RustPy loads the library by its soname and needs no\n'
+                                          'relinking.\n'),
                               'files': evidence['files']})
         manifest = {'binary_sha256': digest(binary), 'system_static_components': components, 'components': libraries,
                     'producer': 'prepare-linux-native-evidence.py', 'link_record': record,
