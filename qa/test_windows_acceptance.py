@@ -140,7 +140,8 @@ class WindowsAcceptanceWorkflowTests(unittest.TestCase):
         self.assertIn('-NoOpenGl2 ', script[:script.index('#>')])
         # The script reads RustPy's "renderer:" log line and, without OpenGL 2, expects Direct3D 12.
         self.assertIn("'\\] renderer: ([^\\r\\n]*)'", script)
-        self.assertIn("'restarting with (software rendering|Direct3D 12)'", script)
+        self.assertIn("'restarting with (software rendering|Direct3D 12)|; drawing with Direct3D 12'", script)
+        self.assertIn("'requires opengl 2\\.0|OpenGL 2\\.0 is not available'", script)
         checks = script[script.index('if ($NoOpenGl2) {'):]
         self.assertIn("-like 'Direct3D 12*'", checks[:checks.index('\n    }')])
         self.assertIn('the RustPy log names the renderer that draws the window', script)
@@ -155,6 +156,8 @@ class WindowsAcceptanceRendererLogTests(unittest.TestCase):
         self.assertIn('"renderer: Direct3D 12 (wgpu ', source)
         self.assertIn('restarting with {fallback}', source)
         self.assertIn('"Direct3D 12"', source)
+        self.assertIn('"OpenGL 2.0 is not available', source)
+        self.assertIn('log::warn!("{reason}; drawing with {}"', source)
         self.assertIn('"software rendering"', source)
 
 

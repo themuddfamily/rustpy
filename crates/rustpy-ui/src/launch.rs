@@ -484,6 +484,12 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         settings.platform.software_rendering,
         |name| std::env::var_os(name),
     );
+    #[cfg(windows)]
+    let render_mode = render_fallback::after_probe(
+        render_mode,
+        render_fallback::DIRECT3D,
+        render_fallback::probe_opengl,
+    );
     let software_reason = render_mode.software_reason().cloned();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

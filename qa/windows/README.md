@@ -106,7 +106,7 @@ run or CI's x64 test package, and keeps the zip as an artifact. Hosted runners
 have no OpenGL 2 driver, so by default that workflow alone places Mesa's
 `opengl32.dll` beside `rustpy.exe` (llvmpipe on x64) to check the OpenGL
 renderer. With the `mesa` input unticked it does not, and the script runs with
-`-NoOpenGl2`: RustPy must notice that OpenGL 2 is missing, restart with its
+`-NoOpenGl2`: RustPy must notice that OpenGL 2 is missing, switch to its
 Direct3D 12 renderer (WARP, Windows' software rasteriser, on the runner), run
 the whole tour and name `renderer: Direct3D 12` in its log. The script also
 checks in every run that the log names the renderer. Mesa publishes no Windows arm64 build,

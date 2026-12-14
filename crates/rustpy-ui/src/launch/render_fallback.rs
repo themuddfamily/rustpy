@@ -7,7 +7,9 @@
 //! software OpenGL is not part of the system. Direct3D 12 uses the GPU when its
 //! driver offers it and WARP, Windows' own software rasteriser, otherwise, so a
 //! virtual machine, a Remote Desktop session or the Microsoft Basic Display
-//! Adapter still gets a window. `--software-rendering` and Settings ›
+//! Adapter still gets a window. On Windows a start-up check reads the OpenGL
+//! version first, so a system without OpenGL 2.0 starts with Direct3D 12 at
+//! once, in the same process. `--software-rendering` and Settings ›
 //! Appearance › "Use software rendering" choose the CPU path directly (WARP on
 //! Windows). winit allows a single event loop per process, so the retry starts
 //! this program again with the same arguments and a guard variable that stops a
@@ -286,6 +288,174 @@ mod direct3d {
                 found.join(", ")
             )
         })
+    }
+}
+
+/// What the system's OpenGL offers to a plain window: `Ok(version, renderer)`
+/// from a context made with the classic pixel-format path, or why none could
+/// be made.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) type OpenGlProbe = Result<(String, String), String>;
+
+/// The major version at the start of an OpenGL version string ("4.6.0 NVIDIA
+/// 560.94", "1.1.0").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn opengl_major(version: &str) -> Option<u32> {
+    let digits: String = version
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Why OpenGL cannot draw RustPy, from the start-up probe, or `None` when it
+/// offers 2.0 or later (or a version this check cannot read, which glow
+/// itself then judges). RustPy then starts with the fallback renderer at once,
+/// without first failing in egui_glow.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn opengl2_missing(probe: &OpenGlProbe) -> Option<String> {
+    match probe {
+        Ok((version, renderer)) => match opengl_major(version) {
+            Some(major) if major < 2 => Some(format!(
+                "OpenGL 2.0 is not available: the graphics driver offers OpenGL {} ({})",
+                version.trim(),
+                renderer.trim()
+            )),
+            _ => None,
+        },
+        Err(error) => Some(format!("OpenGL 2.0 is not available: {error}")),
+    }
+}
+
+/// The render mode after the start-up OpenGL probe: a hardware start on a
+/// system whose OpenGL is older than 2.0 goes straight to the fallback
+/// renderer. Only builds with the Direct3D 12 renderer probe (`probe` is not
+/// called otherwise, nor when another mode was already chosen).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn after_probe(
+    mode: RenderMode,
+    direct3d: bool,
+    probe: impl FnOnce() -> OpenGlProbe,
+) -> RenderMode {
+    if !direct3d || mode != RenderMode::Hardware {
+        return mode;
+    }
+    let result = probe();
+    match opengl2_missing(&result) {
+        Some(reason) => {
+            log::warn!("{reason}; drawing with {}", fallback_name(direct3d));
+            RenderMode::Software(SoftwareReason::Fallback(reason))
+        }
+        None => {
+            if let Ok((version, renderer)) = &result {
+                log::debug!("OpenGL probe: {version} ({renderer})");
+            }
+            mode
+        }
+    }
+}
+
+/// Windows: makes an OpenGL context for a hidden window the way a classic
+/// WGL program does and reads its version. With only the GDI generic driver
+/// this is "1.1.0"; it takes a few milliseconds and leaves nothing behind.
+/// Probing first keeps a process from holding a failed OpenGL window (and an
+/// idle event loop) while a restarted one draws.
+#[cfg(windows)]
+pub(super) fn probe_opengl() -> OpenGlProbe {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+    use windows_sys::Win32::Graphics::OpenGL::{
+        glGetString, wglCreateContext, wglDeleteContext, wglMakeCurrent, ChoosePixelFormat,
+        SetPixelFormat, GL_RENDERER, GL_VERSION, PFD_DOUBLEBUFFER, PFD_DRAW_TO_WINDOW,
+        PFD_MAIN_PLANE, PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, PIXELFORMATDESCRIPTOR,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    fn text(pointer: *const u8) -> String {
+        if pointer.is_null() {
+            return String::new();
+        }
+        // SAFETY: glGetString returns a NUL-terminated static string.
+        unsafe { std::ffi::CStr::from_ptr(pointer.cast()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: plain Win32/WGL calls on handles created here; each one is
+    // checked and released in reverse order before returning.
+    unsafe {
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if window.is_null() {
+            return Err(format!(
+                "no window for the OpenGL check ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let dc = GetDC(window);
+        let result = (|| {
+            if dc.is_null() {
+                return Err("no device context for the OpenGL check".to_string());
+            }
+            let descriptor = PIXELFORMATDESCRIPTOR {
+                nSize: std::mem::size_of::<PIXELFORMATDESCRIPTOR>() as u16,
+                nVersion: 1,
+                dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+                iPixelType: PFD_TYPE_RGBA,
+                cColorBits: 32,
+                cDepthBits: 24,
+                cStencilBits: 8,
+                iLayerType: PFD_MAIN_PLANE as u8,
+                ..Default::default()
+            };
+            let format = ChoosePixelFormat(dc, &descriptor);
+            if format == 0 || SetPixelFormat(dc, format, &descriptor) == 0 {
+                return Err(format!(
+                    "no OpenGL pixel format ({})",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let context = wglCreateContext(dc);
+            if context.is_null() {
+                return Err(format!(
+                    "no OpenGL context ({})",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let read = if wglMakeCurrent(dc, context) != 0 {
+                let read = (
+                    text(glGetString(GL_VERSION)),
+                    text(glGetString(GL_RENDERER)),
+                );
+                wglMakeCurrent(std::ptr::null_mut(), std::ptr::null_mut());
+                Ok(read)
+            } else {
+                Err(format!(
+                    "the OpenGL context cannot be made current ({})",
+                    std::io::Error::last_os_error()
+                ))
+            };
+            wglDeleteContext(context);
+            read
+        })();
+        if !dc.is_null() {
+            ReleaseDC(window, dc);
+        }
+        DestroyWindow(window);
+        result
     }
 }
 
@@ -810,6 +980,74 @@ mod tests {
         assert_eq!(retry_reason("a\n  b\tc"), "a b c");
         assert_eq!(retry_reason("   "), "unknown error");
         assert_eq!(retry_reason(&"x".repeat(1000)).len(), 300);
+    }
+
+    #[test]
+    fn opengl_older_than_2_selects_direct3d_without_a_failed_start() {
+        // The hosted Windows runner, a VM or RDP session with the GDI generic driver.
+        let generic = || Ok(("1.1.0".to_string(), "GDI Generic".to_string()));
+        let mode = after_probe(RenderMode::Hardware, true, generic);
+        let RenderMode::Software(SoftwareReason::Fallback(reason)) = &mode else {
+            panic!("{mode:?}");
+        };
+        assert!(reason.contains("OpenGL 1.1.0 (GDI Generic)"), "{reason}");
+        assert_eq!(mode.backend(true), Backend::Direct3d { warp_only: false });
+
+        // A real driver keeps OpenGL.
+        for version in [
+            "2.1 Mesa",
+            "4.6.0 NVIDIA 560.94",
+            "3.3.0 - Build 31.0.101",
+            "garbled",
+        ] {
+            let probe = || Ok((version.to_string(), "GPU".to_string()));
+            assert_eq!(
+                after_probe(RenderMode::Hardware, true, probe),
+                RenderMode::Hardware,
+                "{version}"
+            );
+        }
+        // No context at all: Direct3D 12 is tried directly.
+        let none = || Err("no OpenGL pixel format".to_string());
+        assert!(matches!(
+            after_probe(RenderMode::Hardware, true, none),
+            RenderMode::Software(SoftwareReason::Fallback(reason)) if reason.contains("no OpenGL pixel format")
+        ));
+        // No probe without the Direct3D renderer, after a retry or when software was asked for.
+        let never = || -> OpenGlProbe { panic!("no probe") };
+        assert_eq!(
+            after_probe(RenderMode::Hardware, false, never),
+            RenderMode::Hardware
+        );
+        let forced = RenderMode::Software(SoftwareReason::Setting);
+        assert_eq!(after_probe(forced.clone(), true, never), forced);
+        assert_eq!(opengl_major(" 1.1.0"), Some(1));
+        assert_eq!(opengl_major("OpenGL ES 3.2"), None);
+    }
+
+    /// Direct3D 12 failing after the probe chose it: no restart, the
+    /// start-up failure message names both.
+    #[test]
+    fn direct3d_failing_after_the_probe_is_reported_without_a_restart() {
+        let mode = after_probe(RenderMode::Hardware, true, || {
+            Ok(("1.1.0".into(), "GDI Generic".into()))
+        });
+        let reported = Cell::new(0);
+        let err = run_with_fallback(
+            &mode,
+            true,
+            || false,
+            || Err(StartFailure::Gpu("no Direct3D 12 adapter".into())),
+            |_| panic!("no restart"),
+            |_| reported.set(reported.get() + 1),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(reported.get(), 1);
+        assert!(
+            err.contains("OpenGL 1.1.0") && err.contains("no Direct3D 12 adapter"),
+            "{err}"
+        );
     }
 
     #[test]
