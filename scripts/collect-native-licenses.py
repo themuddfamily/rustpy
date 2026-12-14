@@ -260,6 +260,9 @@ def collect_runtime(manifest, runtime, output, binary, binary_stage):
         raise ValueError('components must be an explicit runtime library list')
     covered = {}
     records = []
+    # Evidence that several components share (one Ubuntu source package retained for the
+    # executable and for a bundled runtime) is copied once and referenced by each.
+    retained_once = {}
     combined = [('runtime', item) for item in evidence['components']] + [('static', item) for item in static]
     for index, (kind, item) in enumerate(combined):
         if not item.get('name') or not item.get('version'):
@@ -299,10 +302,16 @@ def collect_runtime(manifest, runtime, output, binary, binary_stage):
         copied = []
         for count, (name, sha) in enumerate(files):
             source = checked_file(manifest.parent, name, sha)
+            key = (source, sha)
+            if sha is not None and key in retained_once:
+                copied.append(retained_once[key])
+                continue
             # Prefix retains evidence even when separate packages share basename.
             target = dest / (str(count) + '-' + source.name)
             shutil.copyfile(source, target)
             copied.append({'path': str(target.relative_to(output)), 'sha256': digest(target)})
+            if sha is not None:
+                retained_once[key] = copied[-1]
         records.append({**item, 'linkage': kind, 'retained_evidence': copied})
     for path in runtime.rglob('*'):
         if not path.is_file() or path.resolve().is_relative_to(output.resolve()) or path.resolve() == binary.resolve():

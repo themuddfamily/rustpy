@@ -68,6 +68,7 @@ class ReleasePublicationTests(unittest.TestCase):
                                 f'rustpy-{package_version}-1.{arch}.rpm'):
                     stem = package.removesuffix('.tar.gz').removesuffix('.deb').removesuffix('.rpm')
                     self.names += [package, stem + '-native-licenses.zip']
+                self.names += [f'RustPy-{version}-{arch}.AppImage', f'RustPy-{version}-{arch}-AppImage-native-licenses.zip']
         if 'macos' in platforms:
             self.names += [f'RustPy-{version}-universal.dmg', f'RustPy-{version}-universal-native-licenses.zip']
         entries = []
@@ -207,6 +208,21 @@ class ReleasePublicationTests(unittest.TestCase):
         result, calls = self.invoke()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
+
+    def test_linux_release_requires_the_appimage_and_its_licence_evidence(self):
+        for missing in ('RustPy-1.0.0-aarch64.AppImage', 'RustPy-1.0.0-x86_64-AppImage-native-licenses.zip'):
+            with self.subTest(missing=missing):
+                self.log.unlink(missing_ok=True)
+                for path in self.assets.iterdir():
+                    path.unlink()
+                self.prepare_assets(['linux'])
+                (self.assets / missing).unlink()
+                sums = self.assets / 'SHA256SUMS'
+                sums.write_text(''.join(line + '\n' for line in sums.read_text().splitlines() if not line.endswith('  ' + missing)))
+                result, calls = self.invoke()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(missing, result.stderr)
+                self.assertEqual(calls, [])
 
     def test_named_platform_without_its_assets_prevents_remote_calls(self):
         self.platforms = ['macos']

@@ -11,14 +11,28 @@
 #
 # Steps: build -> assemble DIR/RustPy.AppDir (AppRun, rustpy.desktop, rustpy.svg,
 # .DirIcon, usr/bin/rustpy, usr/share/applications, usr/share/icons, the AppStream
-# metadata in usr/share/metainfo) -> find appimagetool ($APPIMAGETOOL, then PATH, then a
-# copy downloaded once into <target dir>/appimagetool) -> DIR/RustPy-<version>-<arch>.AppImage for the host
-# architecture or the --target one.
+# metadata in usr/share/metainfo, the AppImage runtime in usr/lib/rustpy/appimage-runtime)
+# -> stage the licence evidence beside it -> DIR/RustPy-<version>-<arch>.AppImage with the
+# pinned appimagetool, for the host architecture or the --target one.
+#
+# The AppImage runtime, the static executable in front of every AppImage, is built from
+# the sources pinned in packaging/linux/appimage/runtime-sources.json by
+# packaging/linux/appimage/build-runtime.sh (once, into <target dir>/appimage-runtime/<arch>),
+# and its source and licence evidence joins the AppImage's licence bundle. appimagetool is
+# the release pinned in the same file, downloaded once into <target dir>/appimagetool and
+# verified by its SHA256.
 #
 # Environment:
 #   CARGO_TARGET_DIR  where cargo puts the binary (default: target)
-#   APPIMAGETOOL      appimagetool executable to use (skips the lookup and download)
-#   APPIMAGETOOL_URL  download URL (default: the "continuous" GitHub release)
+#   RUSTPY_NO_BUILD   1 has the effect of --no-build
+#   APPIMAGETOOL      appimagetool executable to use instead of the pinned release
+#   APPIMAGETOOL_RUNTIME_FILE, APPIMAGETOOL_RUNTIME_EVIDENCE
+#                     a runtime built by build-runtime.sh and its evidence directory, instead
+#                     of <target dir>/appimage-runtime/<arch>/{runtime,evidence} (required
+#                     for a --target of another architecture)
+#   RUSTPY_NATIVE_RUNTIME_MANIFEST
+#                     a complete runtime manifest; otherwise it is produced from the link
+#                     evidence of scripts/build-linux-release.sh
 #
 # No libraries are bundled: the AppImage needs a glibc at least as new as the build
 # machine's and the host's X11/Wayland, xkbcommon and EGL/GL libraries (loaded at run time).
@@ -33,6 +47,7 @@ usage() { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
 die() { echo "build-appimage: $*" >&2; exit 1; }
 
 BUILD=1
+[[ ${RUSTPY_NO_BUILD:-0} != 1 ]] || BUILD=0
 STRIP=1
 TARGET=""
 OUT=""
@@ -115,38 +130,35 @@ exec "$HERE/usr/bin/rustpy" "$@"
 APPRUN
 chmod 755 "$APPDIR/AppRun"
 
-# --- appimagetool -----------------------------------------------------------
-TOOL="${APPIMAGETOOL:-}"
-if [[ -z $TOOL ]] && command -v appimagetool >/dev/null 2>&1; then
-  TOOL="$(command -v appimagetool)"
+# --- AppImage runtime and appimagetool ---------------------------------------
+# The runtime is retained inside the AppDir too, so that the same manifest gate that
+# covers the AppDir covers the bytes appimagetool puts in front of the image.
+RUNTIME_FILE="${APPIMAGETOOL_RUNTIME_FILE:-}"
+RUNTIME_EVIDENCE="${APPIMAGETOOL_RUNTIME_EVIDENCE:-}"
+if [[ -z $RUNTIME_FILE ]]; then
+  [[ -z $RUNTIME_EVIDENCE ]] || die "APPIMAGETOOL_RUNTIME_EVIDENCE needs APPIMAGETOOL_RUNTIME_FILE"
+  [[ $ARCH == "$HOST_ARCH" ]] || die "set APPIMAGETOOL_RUNTIME_FILE and APPIMAGETOOL_RUNTIME_EVIDENCE to a runtime built for $ARCH"
+  RUNTIME_DIR="$TARGET_DIR/appimage-runtime/$ARCH"
+  if [[ ! -x $RUNTIME_DIR/runtime || ! -f $RUNTIME_DIR/evidence/bundled-evidence.json ]]; then
+    packaging/linux/appimage/build-runtime.sh "$RUNTIME_DIR"
+  fi
+  RUNTIME_FILE="$RUNTIME_DIR/runtime"
+  RUNTIME_EVIDENCE="$RUNTIME_DIR/evidence"
 fi
+[[ -f $RUNTIME_FILE && -f $RUNTIME_EVIDENCE/bundled-evidence.json ]] || die "the AppImage runtime or its evidence is missing: $RUNTIME_FILE, $RUNTIME_EVIDENCE"
+RUNTIME_REL="usr/lib/rustpy/appimage-runtime"
+install -Dm755 "$RUNTIME_FILE" "$APPDIR/$RUNTIME_REL"
+
+TOOL="${APPIMAGETOOL:-}"
 if [[ -z $TOOL ]]; then
   # Cached outside the output directory so release checksums never pick it up as an asset.
-  mkdir -p -- "$TARGET_DIR/appimagetool"
-  TOOL="$TARGET_DIR/appimagetool/appimagetool-$HOST_ARCH.AppImage"
-  if [[ ! -x $TOOL ]]; then
-    URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$HOST_ARCH.AppImage}"
-    echo "Downloading appimagetool from $URL" >&2
-    if command -v curl >/dev/null 2>&1; then
-      curl -fL --retry 3 -o "$TOOL.part" "$URL"
-    elif command -v wget >/dev/null 2>&1; then
-      wget -O "$TOOL.part" "$URL"
-    else
-      die "curl or wget is needed to download appimagetool (or set APPIMAGETOOL)"
-    fi
-    chmod 755 "$TOOL.part"
-    mv -f -- "$TOOL.part" "$TOOL"
-  fi
+  TOOL="$(python3 scripts/prepare-appimage-runtime-evidence.py appimagetool --arch "$HOST_ARCH" --dest "$TARGET_DIR/appimagetool")"
 fi
 [[ -x $TOOL ]] || die "appimagetool is not executable: $TOOL"
 
-# appimagetool otherwise downloads and injects an unreviewed runtime. Retain the
-# exact supplied runtime inside AppDir so its source/license evidence is covered
-# by the same manifest gate as the injected bytes.
-[[ -n ${APPIMAGETOOL_RUNTIME_FILE:-} && -f $APPIMAGETOOL_RUNTIME_FILE ]] || die "set APPIMAGETOOL_RUNTIME_FILE to the reviewed AppImage runtime for $ARCH"
-RUNTIME_REL="usr/lib/rustpy/appimage-runtime"
-install -Dm755 "$APPIMAGETOOL_RUNTIME_FILE" "$APPDIR/$RUNTIME_REL"
 # Corresponding source and licence evidence: published beside the AppImage, not inside it.
+source packaging/linux/native-evidence.sh
+linux_native_manifest "$TARGET_DIR" "$TARGET" "$APPDIR/usr/bin/rustpy" "$APPDIR" appimage "$RUNTIME_EVIDENCE"
 python3 packaging/stage-native-licenses.py --binary "$APPDIR/usr/bin/rustpy" --runtime-root "$APPDIR" --required-native-file "$RUNTIME_REL" --output "$OUT/RustPy-$VERSION-$ARCH-AppImage-native-licenses.zip"
 
 # APPIMAGE_EXTRACT_AND_RUN lets an AppImage-packaged appimagetool run without FUSE

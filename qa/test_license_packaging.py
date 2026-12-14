@@ -115,7 +115,7 @@ class LicensePackagingTests(unittest.TestCase):
         source = (ROOT / 'packaging/linux/build-appimage.sh').read_text()
         self.assertIn('--runtime-file "$APPDIR/$RUNTIME_REL"', source)
         self.assertIn('--required-native-file "$RUNTIME_REL"', source)
-        self.assertLess(source.index('install -Dm755 "$APPIMAGETOOL_RUNTIME_FILE"'), source.index('stage-native-licenses.py'))
+        self.assertLess(source.index('install -Dm755 "$RUNTIME_FILE" "$APPDIR/$RUNTIME_REL"'), source.index('stage-native-licenses.py'))
         macos = (ROOT / 'packaging/macos/build-app.sh').read_text()
         self.assertIn('--binary-stage pre-sign', macos)
 
@@ -133,6 +133,7 @@ class LicensePackagingTests(unittest.TestCase):
         for recipe, binary in [('packaging/linux/build-tar.sh', '"$stage/rustpy"'),
                                ('packaging/linux/build-deb.sh', '"$STAGE_BIN_DIR/rustpy"'),
                                ('packaging/linux/build-rpm.sh', '"$STAGE_BIN_DIR/rustpy"'),
+                               ('packaging/linux/build-appimage.sh', '"$APPDIR/usr/bin/rustpy"'),
                                ('packaging/linux/snap/snapcraft.yaml', '"$CRAFT_PRIME/bin/rustpy"'),
                                ('packaging/linux/flatpak/build-flatpak.sh', '"$BUILD_DIR/files/bin/rustpy"')]:
             source = (ROOT / recipe).read_text()

@@ -75,6 +75,8 @@ SOURCES = [
      'packaging/NOTICE-snap-bundled-libraries.txt'),
     ('OpenSSL and unixODBC shared libraries (macOS app)',
      'packaging/NOTICE-macos-bundled-libraries.txt'),
+    ('AppImage runtime and the libraries linked into it (AppImage packages)',
+     'packaging/NOTICE-appimage-runtime.txt'),
     ('Microsoft Visual C++ CRT and Windows SDK (Windows builds)',
      'packaging/NOTICE-microsoft-runtime.txt'),
     ('Microsoft WebView2 SDK 1.0.3800.47 license (WebView2 Loader, Windows builds)',
