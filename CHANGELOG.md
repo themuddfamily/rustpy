@@ -53,6 +53,10 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   and menu items, named without their shortcut text. Down or Enter after Alt+F moves into
   the open menu, the arrow keys move between items and menus, and Escape returns to the
   menu title and then to the editor.
+- **Accessibility:** progress bars and spinners (indexing and background tasks in the
+  status bar, the Background Tasks popup, dialogs, Shared Indexes, notebook progress widgets
+  and test runs) are named after their task and report their percentage. The status bar's
+  indexing bar is no longer an unnamed Tab stop; a named button opens its settings.
 - **Accessibility:** the Exit RustPy question and the other modal questions are exposed to
   screen readers as dialogs named by their title and described by their message; only the
   focused button was read before.
