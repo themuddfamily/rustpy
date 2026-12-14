@@ -53,6 +53,10 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   and menu items, named without their shortcut text. Down or Enter after Alt+F moves into
   the open menu, the arrow keys move between items and menus, and Escape returns to the
   menu title and then to the editor.
+- **Accessibility:** panel resize handles (Settings page list, tool windows, editor splits,
+  diff and merge panes, dialogs) are named splitters that the arrow keys move, instead of
+  empty "custom" Tab stops. Toolbars, the status bar and button rows no longer have a resize
+  handle, and the Problems speed search field has a name.
 - **Accessibility:** progress bars and spinners (indexing and background tasks in the
   status bar, the Background Tasks popup, dialogs, Shared Indexes, notebook progress widgets
   and test runs) are named after their task and report their percentage. The status bar's
