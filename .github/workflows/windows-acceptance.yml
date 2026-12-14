@@ -157,6 +157,9 @@ jobs:
           }
       - name: Run the acceptance script (Windows PowerShell 5.1, through the .bat wrapper)
         if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
+        id: script
+        # Below the job's limit, so that the work folder of a stuck run is still uploaded.
+        timeout-minutes: 22
         shell: cmd
         env:
           RESULTS: ${{ runner.temp }}\nvda-results
@@ -173,5 +176,17 @@ jobs:
         with:
           name: windows-acceptance-${{ matrix.runner }}${{ !inputs.mesa && '-no-opengl2' || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nvda-results/*.zip
+          if-no-files-found: warn
+          retention-days: 30
+      # A stopped run never writes its zip (a finished one deletes its work folder): keep RustPy's
+      # logs, the screenshots and the UI Automation dumps written so far, without the portable NVDA.
+      - name: Upload the work folder of a stopped run
+        if: always() && steps.script.outcome != 'success' && steps.script.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-acceptance-work-${{ matrix.runner }}${{ !inputs.mesa && '-no-opengl2' || '' }}-${{ github.run_attempt }}
+          path: |
+            C:/Users/Public/rustpy-nvda-acceptance-*/
+            !C:/Users/Public/rustpy-nvda-acceptance-*/nvda/**
           if-no-files-found: warn
           retention-days: 30
