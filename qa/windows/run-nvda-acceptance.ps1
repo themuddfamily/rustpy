@@ -1142,8 +1142,11 @@ try {
     [void][RustPyNvdaQa.Native]::PostMessage($Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     for ($I = 0; $I -lt 12 -and -not $Proc.HasExited; $I++) { Start-Sleep -Milliseconds 250 }
     if (-not $Proc.HasExited) {
-        $Ask = Stop-At -Label 'closing with a running terminal asks first (dialog and default button spoken)' -Expect @('exit rustpy|terminate') -Focus @{ name = 'terminate and exit' } -Settle 1 -Timeout 10 -Shot 'b-10-exit-dialog'
-        [void](Dump-Uia 'b-exit-dialog' (Ide-Pids $Proc.Id))
+        # The question is a dialog: NVDA names it and reads its message (the running process and
+        # the question) before the default button, not just "Terminate and Exit button".
+        $Ask = Stop-At -Label 'closing with a running terminal asks first (dialog and default button spoken)' -Expect @('exit rustpy', 'dialog', 'still running.{0,80}terminate and exit', 'terminate and exit\W+button') -Focus @{ name = 'terminate and exit' } -Settle 1 -Timeout 10 -Shot 'b-10-exit-dialog'
+        $ExitDump = Dump-Uia 'b-exit-dialog' (Ide-Pids $Proc.Id)
+        Check 'B' ("$($ExitDump.Text)" -match "\[Window\] 'Exit RustPy'") 'the exit question is a dialog in UI Automation' $(if ("$($ExitDump.Text)" -notmatch "\[Window\] 'Exit RustPy'") { "no Window (dialog) element named 'Exit RustPy' in uia-b-exit-dialog.txt" })
         if ($Ask -and $Ask.focus -and "$($Ask.focus.name)" -match 'terminate and exit') { Stop-At -Label 'Space on Terminate and Exit' -Keys @('space') -Settle 0.5 -Timeout 2 -Quiet | Out-Null }
         else { [void][RustPyNvdaQa.Native]::PostMessage($Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
     }

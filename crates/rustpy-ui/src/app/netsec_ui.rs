@@ -668,10 +668,11 @@ impl IdeApp {
         };
         let theme = self.theme.clone();
         let mut answer: Option<rustpy_net::TrustDecision> = None;
-        let modal = crate::theme::spacing::modal(ctx, egui::Id::new("untrusted_server_certificate")).show(ctx, |ui| {
+        let headline = format!("The server's certificate is not trusted: {}", prompt.host);
+        let message = format!("{headline}. {}", prompt.problem);
+        let modal = crate::theme::spacing::modal(ctx, egui::Id::new("untrusted_server_certificate"), "Untrusted Server's Certificate").message(message).show(ctx, |ui| {
             ui.set_width(620.0);
-            crate::theme::spacing::dialog_title(ui, "Untrusted Server's Certificate");
-            ui.label(RichText::new(format!("The server's certificate is not trusted: {}", prompt.host)).strong());
+            ui.label(RichText::new(headline).strong());
             ui.label(&prompt.problem);
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
@@ -739,14 +740,29 @@ impl IdeApp {
             return false;
         };
         let (mut submit, mut dismiss) = (false, false);
-        let modal = crate::theme::spacing::modal(ctx, egui::Id::new("password_safe_unlock")).show(ctx, |ui| {
+        let message = "The password database is protected by a master password. Enter it to use the saved passwords (AI Assistant key, proxy and deployment passwords).";
+        let modal = crate::theme::spacing::modal(
+            ctx,
+            egui::Id::new("password_safe_unlock"),
+            "Master Password",
+        )
+        .message(message)
+        .show(ctx, |ui| {
             ui.set_width(440.0);
-            crate::theme::spacing::dialog_title(ui, "Master Password");
-            ui.label("The password database is protected by a master password. Enter it to use the saved passwords (AI Assistant key, proxy and deployment passwords).");
+            ui.label(message);
             if netsec::unlock_wanted() {
-                ui.label(RichText::new("A deployment task is waiting for a saved password.").color(theme.text_dim));
+                ui.label(
+                    RichText::new("A deployment task is waiting for a saved password.")
+                        .color(theme.text_dim),
+                );
             }
-            let r = ui.add_enabled(!st.busy, egui::TextEdit::singleline(&mut st.password).password(true).hint_text("Master password").desired_width(f32::INFINITY));
+            let r = ui.add_enabled(
+                !st.busy,
+                egui::TextEdit::singleline(&mut st.password)
+                    .password(true)
+                    .hint_text("Master password")
+                    .desired_width(f32::INFINITY),
+            );
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             } else if !st.busy && !r.has_focus() {
@@ -756,7 +772,13 @@ impl IdeApp {
                 ui.colored_label(theme.error, e);
             }
             crate::theme::spacing::dialog_buttons(ui, |ui| {
-                if ui.add_enabled(!st.busy && !st.password.is_empty(), egui::Button::new("Unlock")).clicked() {
+                if ui
+                    .add_enabled(
+                        !st.busy && !st.password.is_empty(),
+                        egui::Button::new("Unlock"),
+                    )
+                    .clicked()
+                {
                     submit = true;
                 }
                 if ui.button("Not now").clicked() {

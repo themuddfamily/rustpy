@@ -648,13 +648,16 @@ impl IdeApp {
                     || self.native_skeletons_pending()
                     || self.run_workflows_pending())
             {
-                crate::theme::spacing::modal(ctx, egui::Id::new("coordinated-quit-retiring")).show(
+                let message = "Waiting for owned processes and background requests to finish";
+                crate::theme::spacing::modal(
                     ctx,
-                    |ui| {
-                        crate::theme::spacing::dialog_title(ui, "Closing RustPy…");
-                        ui.label("Waiting for owned processes and background requests to finish");
-                    },
-                );
+                    egui::Id::new("coordinated-quit-retiring"),
+                    "Closing RustPy…",
+                )
+                .message(message)
+                .show(ctx, |ui| {
+                    ui.label(message);
+                });
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(25));
             } else {
@@ -680,8 +683,35 @@ impl IdeApp {
         let progress = self.poll_coordinated_quit(&transaction);
         let cancellation_enabled = !self.coordinated_quit_published(&transaction);
         let mut answer = None;
-        crate::theme::spacing::modal(ctx, egui::Id::new("coordinated_quit")).show(ctx, |ui| {
-            crate::theme::spacing::dialog_title(ui, "Quit all RustPy windows");
+        let message = match &progress {
+            QuitProgress::PendingPersistence { message } | QuitProgress::Rejected { message } => {
+                message.clone()
+            }
+            QuitProgress::PendingProcesses { processes } => format!(
+                "{} {}. Terminate them and exit?",
+                if processes.len() == 1 {
+                    "A process is still running:".to_string()
+                } else {
+                    format!("{} processes are still running:", processes.len())
+                },
+                processes.join(", ")
+            ),
+            QuitProgress::PendingDocument { title, error, .. } => match error {
+                Some(error) => format!("Save changes to {title}? {error}"),
+                None => format!("Save changes to {title}?"),
+            },
+            QuitProgress::Prepared { .. } => {
+                "Waiting for the other windows and the saved checkpoint…".to_string()
+            }
+            _ => String::new(),
+        };
+        crate::theme::spacing::modal(
+            ctx,
+            egui::Id::new("coordinated_quit"),
+            "Quit all RustPy windows",
+        )
+        .message(message)
+        .show(ctx, |ui| {
             match &progress {
                 QuitProgress::PendingPersistence { message } => {
                     ui.label(message);

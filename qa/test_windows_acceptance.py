@@ -80,6 +80,20 @@ class WindowsAcceptanceScriptTests(unittest.TestCase):
         expected = re.search(r"foreach \(\$M in @\(([^)]*)\)\)", self.text).group(1)
         self.assertEqual(re.findall(r"'([^']+)'", expected), marks)
 
+    def test_exit_question_must_be_spoken_as_a_dialog_with_its_message(self):
+        # NVDA once said only "Terminate and Exit button": the dialog's name, its role and the
+        # question itself are required in the speech, and a dialog element in UI Automation.
+        ask = self.text[self.text.index("$Ask = Stop-At -Label 'closing with a running terminal"):]
+        ask = ask[:ask.index('\n')]
+        expect = re.search(r'-Expect @\(([^)]*)\)', ask).group(1)
+        patterns = re.findall(r"'([^']+)'", expect)
+        for pattern in ('exit rustpy', 'dialog', 'still running.{0,80}terminate and exit'):
+            self.assertIn(pattern, patterns)
+        self.assertNotIn('exit rustpy|terminate', patterns)
+        self.assertIn("$ExitDump = Dump-Uia 'b-exit-dialog'", self.text)
+        self.assertIn("'the exit question is a dialog in UI Automation'", self.text)
+        self.assertIn("\\[Window\\] 'Exit RustPy'", self.text)
+
     def test_result_bundle_and_exit_codes(self):
         for name in ('results.json', 'summary.txt', 'nvda.log', "uia-$Label.txt", 'screenshots'):
             self.assertIn(name, self.text)
