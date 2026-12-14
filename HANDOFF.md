@@ -140,6 +140,17 @@ Dry runs on 2026-12-13 and 2026-12-14 added four more checks, all started from t
   under emulation, fails. `.github/workflows/windows-acceptance.yml` dispatches it; the owner
   can run `qa/windows/run-nvda-acceptance.bat` on a PC and send back the zip it writes.
 
+The owner ran the script on 2026-12-14 on a Windows 11 Pro PC (x64, NVIDIA GeForce RTX 5070 Ti,
+OpenGL 3.3, two 2560x1440 screens at 100 %) against the published 1.0.1 portable package:
+55 checks passed, 2 failed and 3 warned. The GUI tour reached every step on the hardware
+renderer, exited with code 0 and left no child process. NVDA read editor lines, completion,
+the Project tree, Find Action, the Settings controls, a notification, the terminal and the
+exit button. One failure was the unnamed text fields of 1.0.1, which are fixed on `main`;
+the other was the startup check, which expected the wording NVDA uses when the script brings
+the window forward, while here RustPy took the focus itself and NVDA read the title and the
+caret line: the check now accepts both. The run also showed an unnamed focusable progress bar
+in the status bar. A run of the current build on that PC is outstanding.
+
 ## Known open issues and limitations
 
 - **macOS**: the disk image is signed ad hoc, not with a Developer ID, and is not notarised,
@@ -160,7 +171,7 @@ Dry runs on 2026-12-13 and 2026-12-14 added four more checks, all started from t
   outstanding.
 - **Screen readers (Windows)**: menus are exposed as buttons and Down does not move into an
   open menu; the exit question is plain text, so only its button is read; a focusable
-  splitter in Settings has no name.
+  splitter in Settings and the status bar's progress bar have no name.
 - **Snap**: built and install-tested on hosted runners (x86_64 and aarch64, command line
   only); not published to the Snap Store.
 - **Microsoft Store**: the MSIX package is sideload-tested; a Store submission needs a Partner

@@ -1020,7 +1020,10 @@ try {
     if (-not $Fg) { $script:Aborted = 'RustPy window not in the foreground' }
     Start-Sleep -Seconds 2
 
-    Stop-At -Label 'startup: NVDA announces the RustPy window and the focused editor' -Expect @('rustpy.*window', 'source editor: main\.py') -Settle 1 -Timeout 20 -Shot 'b-01-startup' | Out-Null
+    # When RustPy takes the focus by itself, NVDA reads the window title and the editor's
+    # caret line; when the script brings it forward, NVDA adds "window" and the editor's
+    # name ("Source editor: main.py grouping"). Either tells the user where they are.
+    Stop-At -Label 'startup: NVDA announces the RustPy window and the focused editor' -Expect @('rustpy', 'source editor: main\.py|line context: def greet') -Settle 1 -Timeout 20 -Shot 'b-01-startup' | Out-Null
     $Main = Dump-Uia 'b-main-window' (Ide-Pids $Proc.Id)
     $Results.uia_main = [ordered]@{ nodes = $Main.Count; roles = $Main.Roles }
     Check 'B' ($Main.Count -gt 20) 'UI Automation exposes the main window tree' "$($Main.Count) elements; roles: $((($Main.Roles.Keys | Sort-Object) | ForEach-Object { "$_=$($Main.Roles[$_])" }) -join ', ')"
