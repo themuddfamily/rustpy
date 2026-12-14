@@ -53,6 +53,129 @@ pub fn name(ctx: &egui::Context, id: egui::Id, label: &str) {
     ctx.accesskit_node_builder(id, |node| node.set_label(label));
 }
 
+/// The edge of its parent a resizable `egui::Panel` is attached to:
+/// [`PanelEdge::Left`] for `egui::Panel::left`, and so on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// How far one arrow key press moves a splitter, in points.
+pub const SPLITTER_STEP: f32 = 40.0;
+
+/// Describes the drag handle `id` between two panes as a splitter: role
+/// Splitter, name `label` (translated by the caller), `orientation` (Vertical
+/// for a handle between a left and a right pane) and `value` (the size it
+/// controls), with a description of its arrow keys. egui makes every resize
+/// handle a Tab stop; without this a screen reader announces an unnamed
+/// "custom" element there.
+pub fn splitter(
+    ctx: &egui::Context,
+    id: egui::Id,
+    label: &str,
+    orientation: egui::accesskit::Orientation,
+    value: f64,
+) {
+    let description = match orientation {
+        egui::accesskit::Orientation::Vertical => crate::i18n::tr_static(
+            "Use Left and Right arrow keys to resize; Tab moves to the next control.",
+        ),
+        egui::accesskit::Orientation::Horizontal => crate::i18n::tr_static(
+            "Use Up and Down arrow keys to resize; Tab moves to the next control.",
+        ),
+    };
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_role(Role::Splitter);
+        node.set_label(label);
+        node.set_orientation(orientation);
+        node.set_numeric_value(value);
+        node.set_description(description);
+    });
+}
+
+/// The arrow key that moved the focused splitter `id` this frame: `-1.0`
+/// for Left (Up for a horizontal splitter), `1.0` for Right (Down), `0.0`
+/// otherwise. While the splitter has the focus its arrow keys move it instead
+/// of moving the focus; Tab still leaves it.
+pub fn splitter_step(
+    ctx: &egui::Context,
+    id: egui::Id,
+    orientation: egui::accesskit::Orientation,
+) -> f32 {
+    let focused = ctx.memory(|memory| memory.has_focus(id));
+    if !focused || egui::Popup::is_any_open(ctx) {
+        return 0.0;
+    }
+    let vertical = orientation == egui::accesskit::Orientation::Vertical;
+    ctx.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                horizontal_arrows: vertical,
+                vertical_arrows: !vertical,
+                ..Default::default()
+            },
+        )
+    });
+    let (back, forward) = if vertical {
+        (egui::Key::ArrowLeft, egui::Key::ArrowRight)
+    } else {
+        (egui::Key::ArrowUp, egui::Key::ArrowDown)
+    };
+    let mut step = 0.0;
+    for (key, sign) in [(back, -1.0), (forward, 1.0)] {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) {
+            step += sign;
+            // Cancel the directional focus move already queued for this key.
+            ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
+    }
+    step
+}
+
+/// Names the resize handle of the resizable `egui::Panel` with id `panel`
+/// on `edge` as a [`splitter`] called `label`, and lets its arrow keys
+/// resize the panel by [`SPLITTER_STEP`] through the same `PanelState` the
+/// mouse drag changes. Call it right after the panel was shown, every frame.
+pub fn panel_splitter(
+    ctx: &egui::Context,
+    panel: impl Into<egui::Id>,
+    edge: PanelEdge,
+    label: &str,
+) {
+    let panel = panel.into();
+    // egui's id for the resize handle of a panel (`Panel::resize_id`).
+    let id = panel.with("__resize");
+    if ctx.read_response(id).is_none() {
+        return;
+    }
+    let (orientation, axis, grow) = match edge {
+        PanelEdge::Left => (egui::accesskit::Orientation::Vertical, 0, 1.0),
+        PanelEdge::Right => (egui::accesskit::Orientation::Vertical, 0, -1.0),
+        PanelEdge::Top => (egui::accesskit::Orientation::Horizontal, 1, 1.0),
+        PanelEdge::Bottom => (egui::accesskit::Orientation::Horizontal, 1, -1.0),
+    };
+    let state = egui::PanelState::load(ctx, panel);
+    let mut size = state.map_or(0.0, |state| state.outer_rect.size()[axis]);
+    let step = splitter_step(ctx, id, orientation);
+    if let Some(state) = state.filter(|_| step != 0.0) {
+        size = (size + step * grow * SPLITTER_STEP).max(0.0);
+        let mut outer_rect = state.outer_rect;
+        if axis == 0 {
+            outer_rect.max.x = outer_rect.min.x + size;
+        } else {
+            outer_rect.max.y = outer_rect.min.y + size;
+        }
+        // The panel clamps the size to its range when it is shown next.
+        ctx.data_mut(|data| data.insert_persisted(panel, egui::PanelState { outer_rect }));
+        ctx.request_repaint();
+    }
+    splitter(ctx, id, label, orientation, f64::from(size.round()));
+}
+
 /// Accessible names for combo boxes. A combo box built from an id salt has no
 /// name of its own, so a screen reader announces only "combo box"; chain one of
 /// these onto its `show_ui` / `show_index` result. The source lint in the tests
@@ -472,6 +595,90 @@ mod tests {
                 .and_then(|(_, n)| n.label().map(str::to_owned));
             assert_eq!(label.as_deref(), Some("Line 1, column 2"));
             output.drop_without_applying_deltas();
+        }
+    }
+
+    /// The arrow keys move a focused panel splitter through the panel's own
+    /// state, in a dialog window and in the main window alike.
+    #[test]
+    fn panel_splitter_is_named_and_moves_with_the_arrow_keys() {
+        for in_window in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let panel = egui::Id::new("splitter-test-list");
+            let handle = panel.with("__resize");
+            let frame = |events: Vec<egui::Event>| {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let contents = |ui: &mut egui::Ui| {
+                            egui::Panel::left(panel)
+                                .resizable(true)
+                                .default_size(200.0)
+                                .show(ui, |ui| {
+                                    // A resizable panel keeps a size its contents fill.
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label("list")
+                                });
+                            panel_splitter(ui.ctx(), panel, PanelEdge::Left, "List width");
+                            ui.label("page");
+                        };
+                        if in_window {
+                            egui::Window::new("Dialog")
+                                .default_size([600.0, 400.0])
+                                .show_modal(ui.ctx(), contents);
+                        } else {
+                            contents(ui);
+                        }
+                    },
+                );
+                let update = output.platform_output.accesskit_update.clone().unwrap();
+                output.drop_without_applying_deltas();
+                update
+            };
+            let width = || {
+                egui::PanelState::load(&ctx, panel)
+                    .unwrap()
+                    .outer_rect
+                    .width()
+            };
+            frame(vec![]);
+            let update = frame(vec![]);
+            let node = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == handle.accesskit_id())
+                .map(|(_, n)| n.clone())
+                .expect("the resize handle");
+            assert_eq!(node.role(), Role::Splitter);
+            assert_eq!(node.label(), Some("List width"));
+            let before = width();
+            ctx.memory_mut(|memory| memory.request_focus(handle));
+            frame(vec![]);
+            let right = vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            frame(right);
+            frame(vec![]);
+            frame(vec![]);
+            assert!(
+                (width() - before - SPLITTER_STEP).abs() < 1.0,
+                "in window {in_window}: {before} -> {}",
+                width()
+            );
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(handle));
         }
     }
 

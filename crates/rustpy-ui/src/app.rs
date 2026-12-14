@@ -8636,6 +8636,12 @@ impl IdeApp {
                     .min_size(120.0)
                     .max_size((avail - 120.0).max(120.0))
                     .show(ui, |ui| self.group_area(ui, 0));
+                crate::a11y::panel_splitter(
+                    ui.ctx(),
+                    id,
+                    crate::a11y::PanelEdge::Left,
+                    crate::i18n::tr_static("First editor group width"),
+                );
                 if avail > 0.0 {
                     self.split_fraction = (response.response.rect.width() / avail).clamp(0.1, 0.9);
                 }
@@ -8651,6 +8657,12 @@ impl IdeApp {
                     .min_size(80.0)
                     .max_size((avail - 80.0).max(80.0))
                     .show(ui, |ui| self.group_area(ui, 0));
+                crate::a11y::panel_splitter(
+                    ui.ctx(),
+                    id,
+                    crate::a11y::PanelEdge::Top,
+                    crate::i18n::tr_static("First editor group height"),
+                );
                 if avail > 0.0 {
                     self.split_fraction = (response.response.rect.height() / avail).clamp(0.1, 0.9);
                 }
@@ -12257,6 +12269,12 @@ impl IdeApp {
                                     }
                                 });
                         });
+                    crate::a11y::panel_splitter(
+                        ui.ctx(),
+                        "cmp_branch_files",
+                        crate::a11y::PanelEdge::Left,
+                        crate::i18n::tr_static("Changed files list width"),
+                    );
                     egui::ScrollArea::both()
                         .id_salt("cmp_branch_patch")
                         .auto_shrink([false, false])
@@ -12825,16 +12843,22 @@ impl eframe::App for IdeApp {
         if self.shows_menu_bar()
             && (self.settings.chrome.native_header || self.settings.chrome.separate_main_menu)
         {
-            egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
+            egui::Panel::top("menu_bar")
+                .resizable(false)
+                .show(ui, |ui| self.menu_bar(ui));
         }
         if self.settings.appearance.show_main_toolbar
             && self.project.is_some()
             && self.shows_chrome()
         {
-            egui::Panel::top("main_toolbar").show(ui, |ui| self.main_toolbar(ui));
+            egui::Panel::top("main_toolbar")
+                .resizable(false)
+                .show(ui, |ui| self.main_toolbar(ui));
         }
         if self.settings.appearance.show_status_bar && self.shows_chrome() {
-            egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+            egui::Panel::bottom("status_bar")
+                .resizable(false)
+                .show(ui, |ui| self.status_bar(ui));
         }
         self.navigation_bar(ui);
         // Reserve persistent edge bars before any dock consumes editor space.

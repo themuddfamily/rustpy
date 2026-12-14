@@ -1043,6 +1043,12 @@ impl PythonConsole {
                             }
                         });
                 });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "console_vars",
+                crate::a11y::PanelEdge::Right,
+                crate::i18n::tr_static("Variables pane width"),
+            );
         }
         // Output + prompt.
         let input_h = 30.0 + 18.0 * (self.input.matches('\n').count() as f32).min(6.0);

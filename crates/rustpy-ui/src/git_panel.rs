@@ -1187,6 +1187,12 @@ impl GitPanel {
                     }
                 }
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "git_commit_pane",
+            crate::a11y::PanelEdge::Right,
+            crate::i18n::tr_static("Commit message pane width"),
+        );
         egui::ScrollArea::vertical()
             .id_salt("git_changes")
             .auto_shrink([false, false])
@@ -1753,6 +1759,12 @@ impl GitPanel {
                         });
                 }
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "git_log_details",
+            crate::a11y::PanelEdge::Right,
+            crate::i18n::tr_static("Commit details pane width"),
+        );
         if self.pending_tag.is_some() {
             self.tag_prompt(ui, repo, events);
         }

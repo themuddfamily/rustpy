@@ -1369,6 +1369,9 @@ impl IdeApp {
             });
             ui.separator();
             egui::Panel::left("settings_tree").resizable(true).default_size(230.0).min_size(160.0).show(ui, |ui| {
+                // Fill the panel: a panel keeps the size its contents take, so a narrower page
+                // list would undo every resize, by the mouse or the arrow keys, at once.
+                ui.set_min_width(ui.available_width());
                 egui::ScrollArea::vertical().id_salt("settings_tree_scroll").show(ui, |ui| {
                     let filter = self.settings_ui.search.trim().to_lowercase();
                     for (group, pages) in TREE {
@@ -1423,7 +1426,13 @@ impl IdeApp {
                     }
                 });
             });
-            egui::Panel::bottom("settings_buttons").show_separator_line(true).frame(crate::theme::spacing::button_bar_frame(ui.style())).show(ui, |ui| {
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "settings_tree",
+                crate::a11y::PanelEdge::Left,
+                crate::i18n::tr_static("Settings page list width"),
+            );
+            egui::Panel::bottom("settings_buttons").resizable(false).show_separator_line(true).frame(crate::theme::spacing::button_bar_frame(ui.style())).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let buttons = settings_footer(ui, self.settings_ui.message.as_deref(), !modified.is_empty(), theme.text_dim);
                     ok |= buttons[0].clicked();

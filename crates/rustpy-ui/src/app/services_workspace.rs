@@ -303,6 +303,12 @@ impl IdeApp {
             .min_size(250.0)
             .show(ui, |ui| self.services_panel.ui(ui, theme, input))
             .inner;
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "service_tree",
+            crate::a11y::PanelEdge::Left,
+            crate::i18n::tr_static("Services tree width"),
+        );
         for event in events {
             self.handle_service_event(event);
         }

@@ -333,6 +333,12 @@ impl ProfilerPanel {
                         }
                     });
                 });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "profile_calls",
+                crate::a11y::PanelEdge::Bottom,
+                crate::i18n::tr_static("Callers and callees pane height"),
+            );
         }
         egui::ScrollArea::both()
             .id_salt("profile_table")

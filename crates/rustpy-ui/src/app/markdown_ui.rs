@@ -699,6 +699,12 @@ impl IdeApp {
                         .min_size(100.)
                         .frame(frame)
                         .show(ui, |ui| draw(ui));
+                    crate::a11y::panel_splitter(
+                        ui.ctx(),
+                        egui::Id::new(("md_preview", id)),
+                        crate::a11y::PanelEdge::Bottom,
+                        crate::i18n::tr_static("Markdown preview height"),
+                    );
                 } else {
                     let width = ui.available_width() / 2.;
                     egui::Panel::right(egui::Id::new(("md_preview", id)))
@@ -707,6 +713,12 @@ impl IdeApp {
                         .min_size(160.)
                         .frame(frame)
                         .show(ui, |ui| draw(ui));
+                    crate::a11y::panel_splitter(
+                        ui.ctx(),
+                        egui::Id::new(("md_preview", id)),
+                        crate::a11y::PanelEdge::Right,
+                        crate::i18n::tr_static("Markdown preview width"),
+                    );
                 }
             }
             MarkdownMode::PreviewOnly => {

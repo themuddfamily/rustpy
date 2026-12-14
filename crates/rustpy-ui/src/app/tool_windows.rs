@@ -331,11 +331,29 @@ impl IdeApp {
                     1 => egui::Panel::right("right_tools"),
                     _ => egui::Panel::top("top_tools"),
                 };
-                panel
+                let response = panel
                     .resizable(true)
                     .min_size(if edge < 2 { 140.0 } else { 80.0 })
                     .default_size(default)
-                    .show(ui, |ui| self.framework_edge(ui, edge, &members))
+                    .show(ui, |ui| self.framework_edge(ui, edge, &members));
+                // The left one is the project panel, named with its keyboard
+                // resize in `tool_panel_resize_accessibility`.
+                if edge == 1 {
+                    crate::a11y::panel_splitter(
+                        ui.ctx(),
+                        "right_tools",
+                        crate::a11y::PanelEdge::Right,
+                        crate::i18n::tr_static("Right tool window width"),
+                    );
+                } else if edge == 2 {
+                    crate::a11y::panel_splitter(
+                        ui.ctx(),
+                        "top_tools",
+                        crate::a11y::PanelEdge::Top,
+                        crate::i18n::tr_static("Top tool window height"),
+                    );
+                }
+                response
             };
             let size = if edge < 2 {
                 response.response.rect.width()
@@ -486,14 +504,41 @@ impl IdeApp {
             } else {
                 egui::CursorIcon::ResizeHorizontal
             });
-        if split.dragged() {
-            let delta = if edge < 2 {
+        // A side edge stacks its two groups (a horizontal divider); the top
+        // and bottom edges put them side by side (a vertical one).
+        let orientation = if edge < 2 {
+            egui::accesskit::Orientation::Horizontal
+        } else {
+            egui::accesskit::Orientation::Vertical
+        };
+        let extent = if edge < 2 {
+            rect.height()
+        } else {
+            rect.width()
+        };
+        let step = crate::a11y::splitter_step(ui.ctx(), split.id, orientation);
+        let delta = if split.dragged() {
+            if edge < 2 {
                 split.drag_delta().y / rect.height()
             } else {
                 split.drag_delta().x / rect.width()
-            };
+            }
+        } else if step != 0.0 && extent > 0.0 {
+            step * crate::a11y::SPLITTER_STEP / extent
+        } else {
+            0.0
+        };
+        if delta != 0.0 {
             self.layout.tools.saved.split_ratios[edge] = (ratio + delta).clamp(0.15, 0.85);
+            ui.ctx().request_repaint();
         }
+        crate::a11y::splitter(
+            ui.ctx(),
+            split.id,
+            crate::i18n::tr_static("Tool window group divider"),
+            orientation,
+            f64::from((self.layout.tools.saved.split_ratios[edge] * 100.0).round()),
+        );
         for (index, (rect, group)) in [(a, first), (b, second)].into_iter().enumerate() {
             ui.scope_builder(
                 egui::UiBuilder::new()

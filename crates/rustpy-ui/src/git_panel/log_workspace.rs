@@ -1235,6 +1235,12 @@ impl GitPanel {
                         });
                     }
                 });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "git-log-branches",
+                crate::a11y::PanelEdge::Left,
+                crate::i18n::tr_static("Branches pane width"),
+            );
         }
         ui.push_id("git-log-index-error", |ui| {
             if !self.log_workspace.error.is_empty() {

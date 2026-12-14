@@ -961,6 +961,12 @@ impl DeployUi {
                     ui.label(RichText::new("No servers yet").color(theme.text_dim));
                 }
             });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "deploy_servers",
+                crate::a11y::PanelEdge::Left,
+                crate::i18n::tr_static("Server list width"),
+            );
             let selected = st.selected;
             let default_name = st.config.default_server.clone();
             let passwords_read = st.stored.is_some();

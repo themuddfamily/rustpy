@@ -404,9 +404,15 @@ impl IdeApp {
     }
     pub(super) fn problems_filters(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.add(
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut self.tool_lists.problems_query)
                     .hint_text("Speed search problems"),
+            );
+            // The hint is not a name: a screen reader announced an unnamed edit field.
+            crate::a11y::name(
+                ui.ctx(),
+                search.id,
+                crate::i18n::tr_static("Speed search problems"),
             );
             egui::ComboBox::from_id_salt("problem-severity-filter")
                 .selected_text(

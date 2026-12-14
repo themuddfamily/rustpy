@@ -385,6 +385,12 @@ impl IdeApp {
                     self.refresh_documentation_tool();
                     self.documentation_tool_ui(ui);
                 });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "scientific_documentation",
+                crate::a11y::PanelEdge::Right,
+                crate::i18n::tr_static("Documentation pane width"),
+            );
         }
         let console = layout.then_some(|app: &mut Self, ui: &mut egui::Ui| {
             app.python_console_tabs(ui);
@@ -594,7 +600,7 @@ pub(super) fn scientific_split<T>(
         let max =
             (available - SCIENTIFIC_VIEW_MIN).max(SCIENTIFIC_CONSOLE_MIN.min(available * 0.5));
         let min = SCIENTIFIC_CONSOLE_MIN.min(max);
-        egui::Panel::bottom("scientific_console")
+        let rect = egui::Panel::bottom("scientific_console")
             .resizable(true)
             .default_size(180.0)
             .size_range(min..=max)
@@ -612,7 +618,14 @@ pub(super) fn scientific_split<T>(
                 console(state, &mut content);
             })
             .response
-            .rect
+            .rect;
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "scientific_console",
+            crate::a11y::PanelEdge::Bottom,
+            crate::i18n::tr_static("Scientific console height"),
+        );
+        rect
     });
     let rect = ui.available_rect_before_wrap();
     ui.scope_builder(

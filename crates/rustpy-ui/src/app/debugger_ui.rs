@@ -663,6 +663,12 @@ impl IdeApp {
                     }
                 });
             });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "breakpoints_list",
+                crate::a11y::PanelEdge::Left,
+                crate::i18n::tr_static("Breakpoint list width"),
+            );
             match state.selected.clone() {
                 Some(Selection::Line(path, line)) => match store.get(&path, line).cloned() {
                     Some(stored) => {

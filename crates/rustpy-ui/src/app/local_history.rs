@@ -299,6 +299,12 @@ impl IdeApp {
                                 }
                             });
                     });
+                crate::a11y::panel_splitter(
+                    ui.ctx(),
+                    "fh_files",
+                    crate::a11y::PanelEdge::Left,
+                    crate::i18n::tr_static("File list width"),
+                );
                 egui::Panel::left("fh_entries")
                     .resizable(true)
                     .default_size(220.0)
@@ -320,6 +326,12 @@ impl IdeApp {
                                 }
                             });
                     });
+                crate::a11y::panel_splitter(
+                    ui.ctx(),
+                    "fh_entries",
+                    crate::a11y::PanelEdge::Left,
+                    crate::i18n::tr_static("History entries width"),
+                );
                 let file = st.selected_file.and_then(|i| st.files.get(i));
                 crate::theme::spacing::dialog_buttons(ui, |ui| {
                     let label = if file.is_some_and(|f| !f.exists) {
@@ -486,6 +498,12 @@ impl IdeApp {
                     }
                 });
             });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "lh_entries",
+                crate::a11y::PanelEdge::Left,
+                crate::i18n::tr_static("History entries width"),
+            );
             ui.horizontal(|ui| {
                 if ui.button("Put Label…").clicked(){self.begin_history_label(st.path.clone());}
                 if st.selection.is_none()&&ui.button("Show selection history").clicked(){selection_history=true;}
