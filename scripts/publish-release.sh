@@ -45,6 +45,7 @@ if (( linux )); then
       expected+=("$name-native-licenses.zip")
     done
     expected+=("rustpy-$version-linux-${arch%%:*}.tar.gz" "rustpy_$package_version-1_${arch##*:}.deb" "rustpy-$package_version-1.${arch%%:*}.rpm")
+    expected+=("RustPy-$version-${arch%%:*}.AppImage" "RustPy-$version-${arch%%:*}-AppImage-native-licenses.zip")
   done
 fi
 if (( macos )); then

@@ -3,7 +3,7 @@
 #
 # Usage: scripts/test-linux-packages.sh ASSET_DIR
 #   ASSET_DIR   directory holding the .tar.gz, .deb and .rpm of one build (and an AppImage
-#               when one was built)
+#               when one was built; RUSTPY_EXPECT_APPIMAGE=1 requires it)
 #
 # Checks the archive layout, the package metadata, and that the packaged executable starts
 # and reports the workspace version from each package. The .deb is installed system-wide
@@ -124,16 +124,62 @@ if [[ -n ${RUSTPY_RPM_TEST_IMAGE:-} ]]; then
   rpm_installed=''
 fi
 
-# --- AppImage, when this build made one ---
+# --- AppImage, when this build made one (RUSTPY_EXPECT_APPIMAGE=1: it must have) ---
+# Hosted runners have no FUSE: the runtime extracts itself instead of mounting the image.
 shopt -s nullglob
 appimages=("$assets"/RustPy-*-"$arch".AppImage)
 shopt -u nullglob
+if ((${#appimages[@]} == 0)) && [[ ${RUSTPY_EXPECT_APPIMAGE:-0} == 1 ]]; then
+  fail "no AppImage for $arch in $assets"
+fi
 if ((${#appimages[@]})); then
   step "AppImage"
-  chmod +x "${appimages[0]}"
-  # Hosted runners have no FUSE: let the runtime extract itself.
-  APPIMAGE_EXTRACT_AND_RUN=1 check_cli appimage "${appimages[0]}"
-  passed+=("AppImage: --version, --help")
+  appimage="$(one "$assets/RustPy-$version-$arch.AppImage")"
+  # A private copy: the asset stays untouched, and extraction writes beside the working copy.
+  mkdir "$work/appimage"
+  install -m755 "$appimage" "$work/appimage/RustPy.AppImage"
+  appimage="$work/appimage/RustPy.AppImage"
+  TMPDIR="$work/appimage" check_cli appimage-extract-and-run "$appimage" --appimage-extract-and-run
+  TMPDIR="$work/appimage" APPIMAGE_EXTRACT_AND_RUN=1 check_cli appimage-environment "$appimage"
+  runtime_version="$("$appimage" --appimage-version 2>&1)" || fail 'AppImage: --appimage-version failed'
+  [[ $runtime_version == *'type2-runtime/commit/'* ]] || fail "AppImage: unexpected runtime version: $runtime_version"
+  (cd "$work/appimage" && ./RustPy.AppImage --appimage-extract >/dev/null) || fail 'AppImage: --appimage-extract failed'
+  root="$work/appimage/squashfs-root"
+  for file in AppRun rustpy.desktop usr/bin/rustpy usr/lib/rustpy/appimage-runtime \
+      usr/share/doc/rustpy/LICENSE usr/share/doc/rustpy/THIRD-PARTY-NOTICES.txt; do
+    [[ -s $root/$file ]] || fail "AppImage: $file is missing"
+  done
+  [[ -x $root/AppRun && -x $root/usr/bin/rustpy ]] || fail 'AppImage: AppRun or usr/bin/rustpy is not executable'
+  check_cli appimage-extracted "$root/AppRun"
+  # The runtime in front of the image is the retained, evidence-covered runtime file;
+  # appimagetool only fills its reserved digest, update and signature sections.
+  offset="$("$appimage" --appimage-offset)" || fail 'AppImage: --appimage-offset failed'
+  python3 - "$appimage" "$offset" "$root/usr/lib/rustpy/appimage-runtime" <<'PYTHON' || fail 'AppImage: the runtime in front of the image differs from the retained runtime'
+import struct, sys
+image, offset, retained = open(sys.argv[1], 'rb').read(), int(sys.argv[2]), open(sys.argv[3], 'rb').read()
+if offset != len(retained) or retained[:4] != b'\x7fELF' or retained[4] != 2 or retained[5] != 1:
+    sys.exit(f'runtime size {len(retained)} differs from the image offset {offset}, or not a 64-bit LSB ELF')
+header = image[:offset]
+shoff, = struct.unpack_from('<Q', retained, 0x28)
+shentsize, shnum, shstrndx = struct.unpack_from('<HHH', retained, 0x3a)
+sections = [struct.unpack_from('<IIQQQQIIQQ', retained, shoff + index * shentsize) for index in range(shnum)]
+names = sections[shstrndx]
+strings = retained[names[4]:names[4] + names[5]]
+reserved = {'.digest_md5', '.upd_info', '.sha256_sig', '.sig_key'}
+mask = bytearray(len(retained))
+seen = set()
+for section in sections:
+    name = strings[section[0]:strings.index(b'\0', section[0])].decode()
+    if name in reserved and section[1] != 8:
+        seen.add(name)
+        mask[section[4]:section[4] + section[5]] = b'\1' * section[5]
+if seen != reserved:
+    sys.exit(f'runtime lacks reserved sections: {sorted(reserved - seen)}')
+different = [index for index in range(offset) if header[index] != retained[index] and not mask[index]]
+if different:
+    sys.exit(f'{len(different)} bytes differ outside the reserved sections, first at {different[0]}')
+PYTHON
+  passed+=("AppImage: --appimage-extract-and-run and APPIMAGE_EXTRACT_AND_RUN --version, --help; --appimage-extract layout and AppRun --version, --help; runtime identical to the retained runtime outside its reserved sections")
 fi
 
 summary="RustPy $version Linux $arch package acceptance: passed

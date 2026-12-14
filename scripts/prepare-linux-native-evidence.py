@@ -4,6 +4,8 @@
 Shared libraries shipped beside the executable (the Snap's unixODBC) are accepted only
 as byte-identical copies of files of reviewed Ubuntu packages installed on the build
 host; their exact Ubuntu source packages are retained like the static components'.
+Other shipped native files (the AppImage runtime) need evidence from their own producer,
+merged with --bundled-evidence.
 
 The caller retains the original linked executable, linker map and --trace output,
 then records their SHA256 values and the full rustc commit in --link-record JSON:
@@ -454,15 +456,23 @@ def package_owner(path):
     return binary_package, source, version, copyright_file
 
 
-def bundled_libraries(runtime, binary, host_root=Path('/'), owner=package_owner):
+def bundled_libraries(runtime, binary, host_root=Path('/'), owner=package_owner, covered=None):
     """Attribute every native file shipped beside the executable to its Ubuntu package.
 
     Each must be the same bytes as the file at the same path on the build host, so that
-    the installed package's metadata and exact source describe what is shipped.
+    the installed package's metadata and exact source describe what is shipped. Files that
+    separately produced evidence covers (covered: {relative path: SHA256}) are skipped
+    when their bytes match it.
     """
+    covered = covered or {}
     found = {}
     for path in sorted(runtime.rglob('*')):
         if not path.is_file() or path.resolve() == binary:
+            continue
+        relative = path.relative_to(runtime).as_posix()
+        if relative in covered:
+            if digest(path) != covered[relative]:
+                raise ValueError(f'Bundled file differs from its supplied evidence: {relative}')
             continue
         with path.open('rb') as stream:
             header = stream.read(4)
@@ -471,7 +481,6 @@ def bundled_libraries(runtime, binary, host_root=Path('/'), owner=package_owner)
         if not (header == b'\x7fELF' or header[:2] == b'MZ' or header in mach
                 or re.search(r'(\.so(?:\.|$)|\.dll$|\.dylib$)', path.name, re.I)):
             continue
-        relative = path.relative_to(runtime).as_posix()
         installed = host_root / relative
         if header != b'\x7fELF' or not installed.is_file() or digest(installed) != digest(path):
             raise ValueError(f'Bundled runtime library needs its own evidence; it is not a copy of an installed Ubuntu package file: {relative}')
@@ -482,6 +491,71 @@ def bundled_libraries(runtime, binary, host_root=Path('/'), owner=package_owner)
         entry['copyright'].add(copyright_file)
         entry['files'][relative] = digest(path)
     return found
+
+
+def load_bundled_evidence(directory, runtime):
+    """Read evidence that another producer wrote for a file shipped beside the executable.
+
+    The directory holds bundled-evidence.json (a runtime component as
+    scripts/collect-native-licenses.py describes it, with paths relative to the directory)
+    and the files it names; its optional ubuntu_sources entries ({source, version}) are
+    exact Ubuntu source packages that this producer retains (scripts/prepare-appimage-
+    runtime-evidence.py writes one for the AppImage runtime).
+    """
+    directory = Path(directory).resolve()
+    item = json.loads((directory / 'bundled-evidence.json').read_text())
+
+    def inside(name):
+        path = (directory / name).resolve()
+        if Path(name).is_absolute() or not path.is_relative_to(directory) or not path.is_file():
+            raise ValueError(f'Bundled evidence file is missing or outside its directory: {name}')
+        return name
+
+    if not item.get('name') or not item.get('version') or not item.get('files') or not item.get('license_files'):
+        raise ValueError(f'Bundled evidence needs name, version, files and license_files: {directory}')
+    for relative, sha in item['files'].items():
+        path = (runtime / relative).resolve()
+        if not isinstance(sha, str) or not SHA256.fullmatch(sha) or not path.is_relative_to(runtime) \
+                or not path.is_file() or digest(path) != sha:
+            raise ValueError(f'Bundled evidence does not match the shipped file: {relative}')
+    for name in item['license_files']:
+        inside(name)
+    for key in ('source_archives', 'provenance_files'):
+        for name, sha in item.get(key, {}).items():
+            if not isinstance(sha, str) or digest(directory / inside(name)) != sha:
+                raise ValueError(f'Bundled evidence SHA256 mismatch: {name}')
+    for key in ('build_instructions', 'replacement_instructions'):
+        inside(item[key])
+    for entry in item.get('ubuntu_sources', []):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', entry.get('source', '')) or not entry.get('version'):
+            raise ValueError('Bundled evidence names an invalid Ubuntu source package')
+    return directory, item
+
+
+def merge_bundled_evidence(directory, item, output, index, ubuntu_archives):
+    """Copy bundled evidence into the output as one runtime component.
+
+    ubuntu_archives(source, version) returns the retained archives of an exact Ubuntu
+    source package, so a package that the executable's evidence already retains is
+    referenced rather than downloaded twice.
+    """
+    destination = output / 'bundled' / str(index)
+    shutil.copytree(directory, destination)
+    rebase = lambda name: retained(destination / name, output)
+    result = {**item,
+              'license_files': [rebase(name) for name in item['license_files']],
+              'source_archives': {rebase(name): sha for name, sha in item.get('source_archives', {}).items()},
+              'provenance_files': {rebase(name): sha for name, sha in item.get('provenance_files', {}).items()},
+              'build_instructions': rebase(item['build_instructions']),
+              'replacement_instructions': rebase(item['replacement_instructions']),
+              'ubuntu_sources': [{key: value for key, value in entry.items() if key != 'copyright'}
+                                 for entry in item.get('ubuntu_sources', [])]}
+    for entry in item.get('ubuntu_sources', []):
+        for path in ubuntu_archives(entry['source'], entry['version']):
+            result['source_archives'][retained(path, output)] = digest(path)
+    if not result['source_archives']:
+        raise ValueError(f'Bundled evidence has no source archives: {item["name"]}')
+    return result
 
 
 def package_notice(packages):
@@ -547,6 +621,8 @@ def main():
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--target-dir', type=Path, default=Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')))
     parser.add_argument('--sysroot', type=Path)
+    parser.add_argument('--bundled-evidence', type=Path, action='append', default=[], metavar='DIR',
+                        help='Evidence directory (bundled-evidence.json) of a file shipped beside the executable')
     args = parser.parse_args()
     if args.system_notice:
         try:
@@ -581,7 +657,14 @@ def main():
         rust = dict(line.split(': ', 1) for line in command(['rustc', '-vV']).splitlines() if ': ' in line)
         record = json.loads(args.link_record.read_text())
         validate_link_record(record, args.linked_binary, binary, args.link_map, args.link_trace, rust['commit-hash'])
-        bundled = bundled_libraries(runtime, binary)
+        supplied = [load_bundled_evidence(directory, runtime) for directory in args.bundled_evidence]
+        covered = {}
+        for _, item in supplied:
+            for relative, sha in item['files'].items():
+                if relative in covered:
+                    raise ValueError(f'Two bundled evidence directories cover {relative}')
+                covered[relative] = sha
+        bundled = bundled_libraries(runtime, binary, covered=covered)
         packages = cargo_packages(args.repo)
         paths = sorted(set(link_inputs(args.link_map.read_text(), args.repo)) |
                        set(link_inputs(args.link_trace.read_text(), args.repo)))
@@ -591,12 +674,19 @@ def main():
         if 'glibc' not in sources or not any(name.startswith('gcc-') for name in sources):
             raise ValueError('This Ubuntu GNU producer requires attributed glibc and GCC startup objects')
         downloads = Downloads()
+        ubuntu_cache = {}
+
+        def ubuntu_archives(source, version):
+            if (source, version) not in ubuntu_cache:
+                ubuntu_cache[(source, version)] = ubuntu_source(source, version, output, downloads)
+            return ubuntu_cache[(source, version)]
+
         components = [rust_component(output, sysroot, rust['release'], rust['commit-hash'], downloads)]
         provenance = provenance_archive(output, args.link_map, args.link_trace, record,
                                         args.repo.resolve(), args.target_dir.resolve(), sysroot)
         components[0]['source_archives'][retained(provenance, output)] = digest(provenance)
         for (source, version), evidence in sorted(system.items()):
-            archives = ubuntu_source(source, version, output, downloads)
+            archives = ubuntu_archives(source, version)
             licenses = copy_licenses(evidence['copyright'], output / 'licenses' / source)
             components.append(component(output, source, version, archives, licenses,
                                         'These exact Ubuntu source files include the upstream source and Debian/Ubuntu patches.\n'
@@ -611,7 +701,7 @@ def main():
                 components.append(cargo_component(package, output, cargo_home, args.repo))
         libraries = []
         for (source, version), evidence in sorted(bundled.items()):
-            archives = ubuntu_source(source, version, output, downloads)
+            archives = ubuntu_archives(source, version)
             licenses = copy_licenses(evidence['copyright'], output / 'licenses' / source)
             libraries.append({**component(output, source, version, archives, licenses,
                                           'These exact Ubuntu source files include the upstream source and Debian/Ubuntu patches.\n'
@@ -623,6 +713,8 @@ def main():
                                           'rebuilt library over the original, and run RustPy from the unpacked tree (for a\n'
                                           'Snap: snap try). RustPy loads the library by its soname and needs no relinking.\n'),
                               'files': evidence['files']})
+        for index, (directory, item) in enumerate(supplied):
+            libraries.append(merge_bundled_evidence(directory, item, output, index, ubuntu_archives))
         manifest = {'binary_sha256': digest(binary), 'system_static_components': components, 'components': libraries,
                     'producer': 'prepare-linux-native-evidence.py', 'link_record': record,
                     'host_dynamic_dependencies_not_bundled': dynamic,

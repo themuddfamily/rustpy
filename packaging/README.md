@@ -66,7 +66,8 @@ AppImage and `install.sh`, which keeps symbol names for backtraces, and cargo-de
 
 You need a Rust toolchain at least as new as `rust-version` in `Cargo.toml`, the development
 headers (`libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev`), `dpkg-dev` for the
-`.deb`, and `curl` or `wget` to download appimagetool.
+`.deb`, and network access for the AppImage (its runtime sources and appimagetool are
+downloaded and verified against pinned SHA256 values).
 
 The mandatory database backend links unixODBC independently of
 `native-web-preview`. On Debian/Ubuntu, `unixodbc-dev` supplies the build-time
@@ -92,16 +93,26 @@ packaging/linux/build-appimage.sh --out dist   # write to dist/ instead of targe
 ```
 
 The script assembles `RustPy.AppDir`: `AppRun`, `usr/bin/rustpy`, the desktop file and the icon
-(in the AppDir root and under `usr/share`) and `.DirIcon`. It then looks for appimagetool in
-`$APPIMAGETOOL` and on `PATH`, and otherwise downloads the continuous build into
-`<target dir>/appimagetool` once (`APPIMAGETOOL_URL` changes the source). The result is
-`RustPy-<version>-<arch>.AppImage` for the host architecture, about 55 MB. appimagetool
-validates the desktop file. Set `APPIMAGETOOL_RUNTIME_FILE` to an explicitly
-reviewed runtime for the target architecture; its retained copy at
-`usr/lib/rustpy/appimage-runtime` must appear in the runtime manifest. The exact
-same file is injected with `--runtime-file`; implicit runtime downloads are disabled. Because it runs with
-`APPIMAGE_EXTRACT_AND_RUN=1`, it works in containers and CI without FUSE. Users run the file
-directly after `chmod +x`. No libraries are bundled (see above).
+(in the AppDir root and under `usr/share`), `.DirIcon` and the AppImage runtime. The runtime,
+the static executable at the front of every AppImage, is built from source by
+`packaging/linux/appimage/build-runtime.sh` (once, into `<target dir>/appimage-runtime/<arch>`):
+AppImage/type2-runtime at a release commit and the libraries it links statically (libfuse
+with upstream's patch, squashfuse, zstd, zlib and mimalloc), all pinned with their SHA256 in
+`packaging/linux/appimage/runtime-sources.json`, linked against Ubuntu's musl
+(`musl-tools meson ninja-build cmake autoconf automake libtool`). The build records the
+linker trace, and `scripts/prepare-appimage-runtime-evidence.py` attributes every linked
+object to a pinned source or to the exact Ubuntu musl and GCC packages; that evidence joins
+the AppImage's licence bundle. Upstream's prebuilt runtimes are not used: they link Alpine's
+packaged libraries, whose exact versions their releases do not record. appimagetool is the
+release pinned in the same file, downloaded once into `<target dir>/appimagetool` and checked
+by SHA256 (`APPIMAGETOOL` overrides it). It gets the runtime with `--runtime-file` (no implicit
+download), and the same file stays at `usr/lib/rustpy/appimage-runtime`, where the licence
+gate requires the runtime manifest to cover it. For another architecture's `--target`, set
+`APPIMAGETOOL_RUNTIME_FILE` and `APPIMAGETOOL_RUNTIME_EVIDENCE` to a runtime built on that
+architecture. The result is `RustPy-<version>-<arch>.AppImage`, about 55 MB, with
+`RustPy-<version>-<arch>-AppImage-native-licenses.zip` beside it. Because appimagetool runs
+with `APPIMAGE_EXTRACT_AND_RUN=1`, it works in containers and CI without FUSE. Users run the
+file directly after `chmod +x`. No libraries are bundled (see above).
 
 ### Debian and Ubuntu package
 
@@ -162,18 +173,19 @@ python3 scripts/prepare-linux-native-evidence.py --package-notice packaging/NOTI
 python3 packaging/update-notices.py
 ```
 
-`scripts/test-linux-packages.sh <directory>` checks a build's tar archive, `.deb` and `.rpm`:
-layout, metadata and command-line start from each, installing and removing the `.deb` with
-apt, and, with `RUSTPY_RPM_TEST_IMAGE`, installing the `.rpm` with dnf in a container. It
+`scripts/test-linux-packages.sh <directory>` checks a build's tar archive, `.deb`, `.rpm` and
+AppImage: layout, metadata and command-line start from each, installing and removing the
+`.deb` with apt, and, with `RUSTPY_RPM_TEST_IMAGE`, installing the `.rpm` with dnf in a
+container. The AppImage is started with `--appimage-extract-and-run` (no FUSE needed) and
+extracted, and its runtime is compared with the retained, evidence-covered runtime file. It
 installs system-wide, so it is for disposable machines such as CI runners only.
 
 The Snap recipe does the same inside snapcraft: it links with a library search path for the
 unixODBC library it stages, and the evidence producer accepts that library (and libltdl)
 as byte-identical copies of the build host's Ubuntu package files, with their exact source
-packages. The AppImage and the Flatpak cannot pass the gate yet: the AppImage embeds the
-AppImage runtime, a separate static executable that needs its own reviewed source and
-licence evidence, and the Flatpak links against the GNOME SDK's toolchain, for which there
-is no evidence producer.
+packages. The AppImage's runtime brings its own evidence (see the AppImage section),
+merged with `--bundled-evidence`. The Flatpak cannot pass the gate yet: it links against the
+GNOME SDK's toolchain, for which there is no evidence producer.
 
 ### Install for the current user from a checkout
 
@@ -447,10 +459,10 @@ The complete checklist is in [docs/release.md](../docs/release.md); the packagin
 2. Dispatch `.github/workflows/release.yml` by hand (`workflow_dispatch`) with
    `publish=false` for a dry run. By default it builds Windows x64 and ARM64 portable ZIPs,
    setup executables and MSI installers on native runners, and the Linux tar archives,
-   `.deb` and `.rpm` packages (`linux`, on by default), which are published with the release
-   when their jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow artifact;
-   `macos=true` attempts the macOS disk image, which is not distributable yet. The
-   AppImage, Flatpak and Microsoft Store jobs stay disabled.
+   `.deb`, `.rpm` and AppImage packages (`linux`, on by default), which are published with the
+   release when their jobs pass; `sandbox_packages=true` builds and tests the Snap as a workflow
+   artifact; `macos=true` attempts the macOS disk image, which is not distributable yet. The
+   Flatpak and Microsoft Store jobs stay disabled.
 3. `scripts/build-windows-release.ps1` builds with the static CRT and records the compiler,
    SDK, final LINK invocation, map and library trace. The native evidence producer verifies
    the actual executable, retains matching Rust/native crate sources and Microsoft vendor

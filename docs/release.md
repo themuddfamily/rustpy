@@ -5,7 +5,7 @@ by hand with `publish=false` for a dry run, then use `publish=true` only after i
 have been checked. The default run builds and tests the Windows x64 and ARM64 packages and
 the Linux x86_64 and aarch64 packages. Its inputs:
 
-- `linux` (default `true`) builds the tar archive, `.deb` and `.rpm` for x86_64 and aarch64
+- `linux` (default `true`) builds the tar archive, `.deb`, `.rpm` and AppImage for x86_64 and aarch64
   with their licence evidence and runs `scripts/test-linux-packages.sh` on them. When the
   run publishes, the Linux packages join the release if both Linux jobs passed; a failed
   Linux job leaves them out (the release notes say so) and does not hold back the Windows
@@ -17,7 +17,8 @@ the Linux x86_64 and aarch64 packages. Its inputs:
 - `windows=false` skips the Windows packages for a dry run of the other platforms; nothing
   can be published without them.
 
-The AppImage, Flatpak and Microsoft Store jobs remain disabled.
+The Flatpak and Microsoft Store jobs remain disabled. The Linux job also builds the AppImage,
+with its runtime built from the pinned sources in `packaging/linux/appimage`.
 
 1. **Pick the revision.** Start from a clean checkout of the commit to release. Update
    `version` in the root `Cargo.toml` and move the `[Unreleased]` entries of
@@ -39,8 +40,8 @@ The AppImage, Flatpak and Microsoft Store jobs remain disabled.
    for new versions.
 4. **Prepare native licence evidence** for the actual staged binary and toolchain as described
    in [native-license-evidence.md](../packaging/native-license-evidence.md), including system
-   libraries linked statically, and set `RUSTPY_NATIVE_RUNTIME_MANIFEST`. AppImage builds also
-   need `APPIMAGETOOL_RUNTIME_FILE` and the evidence for that runtime. Offline vendored builds
+   libraries linked statically, and set `RUSTPY_NATIVE_RUNTIME_MANIFEST`. AppImage builds build
+   their runtime from pinned sources with its own evidence (`packaging/linux/appimage`). Offline vendored builds
    need the original `.crate` archives in the Cargo cache or `RUSTPY_NATIVE_CRATE_CACHE`.
    Packaging stops when notices, covered sources or linkage declarations are missing.
    The workflow compiles once per commit and target (`build-binary`) and packages in a
@@ -85,8 +86,8 @@ The AppImage, Flatpak and Microsoft Store jobs remain disabled.
    revision, upload the artifacts and checksums to a draft GitHub release, review it, and
    publish. For workflow publication, `scripts/publish-release.sh` checks that
    `SHA256SUMS` covers exactly the expected packages and licence evidence bundles (the six
-   x64/ARM64 ZIP, setup EXE and MSI packages, plus the Linux tar archives, `.deb` and
-   `.rpm` packages when the Linux jobs passed) and verifies their hashes. It creates a draft
+   x64/ARM64 ZIP, setup EXE and MSI packages, plus the Linux tar archives, `.deb`, `.rpm`
+   and AppImage packages when the Linux jobs passed) and verifies their hashes. It creates a draft
    or resumes an unpublished one, updates
    its target revision and notes, uploads all assets and checksums, then publishes.
    Let the workflow create its tag; existing tags and published releases are refused.

@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       linux:
-        description: Build and test the Linux packages (tar archive, .deb, .rpm); published when publishing
+        description: Build and test the Linux packages (tar archive, .deb, .rpm, AppImage); published when publishing
         type: boolean
         default: true
       macos:
@@ -65,7 +65,13 @@ jobs:
           cargo fetch --locked --manifest-path qa/Cargo.toml
           cargo fetch --locked --manifest-path qa/fuzz/Cargo.toml
       - name: Native graphics and embedded WebKitGTK dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev cpio
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev unixodbc-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm dpkg-dev cpio musl-tools meson ninja-build autoconf automake libtool
+      # Before the long compile, so that a failure here costs minutes: the AppImage runtime
+      # and its licence evidence, built from the sources in packaging/linux/appimage.
+      - name: AppImage runtime from pinned sources
+        run: |
+          target='${{ matrix.target }}'
+          packaging/linux/appimage/build-runtime.sh "target/appimage-runtime/${target%%-*}"
       # Links through the recorder: the packagers below bind each package's licence evidence
       # to the retained linker map, trace and link record of this exact executable.
       - name: Release executable with retained link evidence
@@ -77,24 +83,24 @@ jobs:
           packaging/linux/build-tar.sh '${{ matrix.target }}'
           packaging/linux/build-deb.sh --no-build --target '${{ matrix.target }}' -o target/debian
           packaging/linux/build-rpm.sh --no-build --target '${{ matrix.target }}'
-      # The AppImage embeds the AppImage runtime, a separate static executable: it stays
-      # disabled until a reviewed runtime and its source and licence evidence are supplied
-      # (APPIMAGETOOL_RUNTIME_FILE and a runtime manifest that covers it).
+      # The AppImage runtime built above, with the pinned appimagetool; its evidence joins
+      # the AppImage's licence bundle.
       - name: AppImage
-        if: ${{ false }}
+        env:
+          RUSTPY_NO_BUILD: '1'
         run: packaging/linux/build-appimage.sh --no-build --target '${{ matrix.target }}'
       # One flat directory each for the packages and for the licence evidence beside them.
       - name: Collect the Linux packages
         run: |
           mkdir -p target/linux-assets target/linux-licenses
-          mv target/dist/*-native-licenses.zip target/debian/*-native-licenses.zip target/generate-rpm/*-native-licenses.zip target/linux-licenses/
-          mv target/dist/*.tar.gz target/debian/*.deb target/generate-rpm/*.rpm target/linux-assets/
+          mv target/dist/*-native-licenses.zip target/debian/*-native-licenses.zip target/generate-rpm/*-native-licenses.zip target/appimage/*-native-licenses.zip target/linux-licenses/
+          mv target/dist/*.tar.gz target/debian/*.deb target/generate-rpm/*.rpm target/appimage/*.AppImage target/linux-assets/
           python3 scripts/release-checksums.py target/linux-assets target/linux-licenses --output target/SHA256SUMS
           cat target/SHA256SUMS
       - name: Package acceptance
         run: |
           echo "RUSTPY_PACKAGE_ACCEPTANCE_DIR=$RUNNER_TEMP/rustpy-package-acceptance" >> "$GITHUB_ENV"
-          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" \
+          RUSTPY_PACKAGE_ACCEPTANCE_DIR="$RUNNER_TEMP/rustpy-package-acceptance" RUSTPY_EXPECT_APPIMAGE=1 \
             RUSTPY_RPM_TEST_IMAGE=registry.fedoraproject.org/fedora:latest scripts/test-linux-packages.sh target/linux-assets
       # The packages are already compressed: do not deflate them again.
       - name: Retain candidate Linux packages
@@ -557,7 +563,7 @@ jobs:
             echo 'Windows x64 and ARM64 packages include portable ZIPs, setup executables and MSI installers.'
             if [ "$RELEASE_LINUX" = true ]; then
               platforms+=(linux)
-              echo 'Linux x86_64 and aarch64 packages are a tar archive, a .deb and an .rpm, built on Ubuntu 24.04: they need glibc 2.39 or newer and the unixODBC runtime (libodbc.so.2) of the system.'
+              echo 'Linux x86_64 and aarch64 packages are a tar archive, a .deb, an .rpm and an AppImage, built on Ubuntu 24.04: they need glibc 2.39 or newer and the unixODBC runtime (libodbc.so.2) of the system; the AppImage bundles no libraries either.'
             else
               missing+=(Linux)
             fi
@@ -565,7 +571,7 @@ jobs:
             echo
             echo 'Automated Windows checks cover portable CLI startup, silent installation, reinstall, MSI repair and uninstallation on both architectures.'
             if [ "$RELEASE_LINUX" = true ]; then
-              echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package, installing and removing the .deb on Ubuntu 24.04, and installing and removing the .rpm with dnf in a Fedora container.'
+              echo 'Automated Linux checks cover the archive layout, package metadata, command-line startup from each package (the AppImage extracting itself, without FUSE), installing and removing the .deb on Ubuntu 24.04, and installing and removing the .rpm with dnf in a Fedora container.'
             fi
             echo "The packages are unsigned. Interactive GUI and upgrades from an older release have not been validated. Not included: $(IFS=,; echo "${missing[*]}" | sed 's/,/, /g') packages."
           } >> target/release-notes.md
