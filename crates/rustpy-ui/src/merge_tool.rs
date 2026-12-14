@@ -250,6 +250,8 @@ fn native_options(title: &str) -> eframe::NativeOptions {
         // Their own state file: the IDE's window layout (ui_state) stays untouched.
         persist_window: false,
         persistence_path: Some(rustpy_settings::Settings::config_dir().join("ui_state_tools")),
+        // OpenGL, as in the IDE window (eframe would prefer wgpu where it is also built).
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     }
 }

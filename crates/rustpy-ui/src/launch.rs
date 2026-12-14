@@ -484,6 +484,12 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         settings.platform.software_rendering,
         |name| std::env::var_os(name),
     );
+    #[cfg(windows)]
+    let render_mode = render_fallback::after_probe(
+        render_mode,
+        render_fallback::DIRECT3D,
+        render_fallback::probe_opengl,
+    );
     let software_reason = render_mode.software_reason().cloned();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -522,6 +528,7 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         options,
         Box::new(move |cc| {
             started.store(true, std::sync::atomic::Ordering::SeqCst);
+            render_fallback::log_renderer(cc);
             crate::performance_trace::record_creation_context(cc);
             // Bundled fonts at once, then the installed ones (editor and UI families,
             // fallbacks); the i18n plugin adds CJK fonts for the UI language on top.
@@ -612,9 +619,11 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
     .map_err(|e| render_fallback::StartFailure::classify(&e));
     render_fallback::run_with_fallback(
         &render_mode,
+        render_fallback::DIRECT3D,
         || app_started.load(std::sync::atomic::Ordering::SeqCst),
         || result,
-        render_fallback::restart_with_software_rendering,
+        render_fallback::restart_with_fallback_renderer,
+        render_fallback::show_start_failure,
     )
 }
 

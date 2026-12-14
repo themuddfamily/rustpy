@@ -146,6 +146,44 @@ class WindowsAcceptanceWorkflowTests(unittest.TestCase):
         self.assertIn('SHA-256 mismatch', self.text)
 
 
+    def test_without_mesa_the_run_checks_rustpys_own_fallback_renderer(self):
+        # The default run places Mesa's opengl32.dll beside rustpy.exe; mesa=false leaves the
+        # runner without an OpenGL 2 driver and passes -NoOpenGl2 to the script.
+        self.assertRegex(self.text, r"      mesa:\n        description: [^\n]+\n        type: boolean\n        default: true\n")
+        mesa = self.text[self.text.index('- name: Software OpenGL beside rustpy.exe'):]
+        mesa = mesa[:mesa.index('\n      - name:', 1)]
+        self.assertIn("&& inputs.mesa\n", mesa)
+        self.assertIn('opengl32.dll', mesa)
+        self.assertIn("NO_OPENGL2: ${{ !inputs.mesa && '-NoOpenGl2' || '' }}", self.text)
+        self.assertIn('-OutputDir "%RESULTS%" %NO_OPENGL2%', self.text)
+        # The package itself never ships an opengl32.dll.
+        self.assertIn('the build under test carries its own opengl32.dll', self.text)
+        script = SCRIPT.read_text()
+        self.assertIn('[switch]$NoOpenGl2', script)
+        self.assertIn('-NoOpenGl2 ', script[:script.index('#>')])
+        # The script reads RustPy's "renderer:" log line and, without OpenGL 2, expects Direct3D 12.
+        self.assertIn("'\\] renderer: ([^\\r\\n]*)'", script)
+        self.assertIn("'restarting with (software rendering|Direct3D 12)|; drawing with Direct3D 12'", script)
+        self.assertIn("'requires opengl 2\\.0|OpenGL 2\\.0 is not available'", script)
+        checks = script[script.index('if ($NoOpenGl2) {'):]
+        self.assertIn("-like 'Direct3D 12*'", checks[:checks.index('\n    }')])
+        self.assertIn('the RustPy log names the renderer that draws the window', script)
+
+
+class WindowsAcceptanceRendererLogTests(unittest.TestCase):
+    """The log lines the script matches are the ones RustPy writes."""
+
+    def test_rustpy_writes_the_lines_the_script_reads(self):
+        source = (ROOT / 'crates/rustpy-ui/src/launch/render_fallback.rs').read_text()
+        self.assertIn('log::info!("renderer: OpenGL ', source)
+        self.assertIn('"renderer: Direct3D 12 (wgpu ', source)
+        self.assertIn('restarting with {fallback}', source)
+        self.assertIn('"Direct3D 12"', source)
+        self.assertIn('"OpenGL 2.0 is not available', source)
+        self.assertIn('log::warn!("{reason}; drawing with {}"', source)
+        self.assertIn('"software rendering"', source)
+
+
 class WindowsAcceptanceDocumentationTests(unittest.TestCase):
     def test_docs_describe_the_nvda_run(self):
         qa = (ROOT / 'qa/README.md').read_text()

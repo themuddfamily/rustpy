@@ -256,7 +256,7 @@ pub(crate) fn index(busy: bool, files: usize, generation: u64) {
     }
 }
 
-/// Captures the actual current GL context, never a requested backend label.
+/// Captures the actual current GL context or wgpu adapter, never a requested backend label.
 /// Called by the native AppCreator after context initialization.
 pub(crate) fn record_creation_context(cc: &eframe::CreationContext<'_>) {
     if !enabled() {
@@ -277,12 +277,21 @@ pub(crate) fn record_creation_context(cc: &eframe::CreationContext<'_>) {
             "renderer",
             json!({"backend":"glow","vendor":vendor,"renderer":renderer,"version":version}),
         );
-    } else {
-        event(
-            "renderer_unavailable",
-            json!({"reason":"No current GL context; native adapter identity must be captured by its backend"}),
-        );
+        return;
     }
+    #[cfg(windows)]
+    if let Some(state) = &cc.wgpu_render_state {
+        let info = state.adapter.get_info();
+        event(
+            "renderer",
+            json!({"backend":"wgpu","api":format!("{:?}", info.backend),"device_type":format!("{:?}", info.device_type),"renderer":info.name,"driver":info.driver,"version":info.driver_info}),
+        );
+        return;
+    }
+    event(
+        "renderer_unavailable",
+        json!({"reason":"No current GL context or wgpu adapter"}),
+    );
 }
 
 pub(crate) fn mode(power_save: bool, indexing: bool) {

@@ -97,6 +97,14 @@ which.workspace = true
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
+# The Direct3D 12 renderer used when the graphics driver offers no OpenGL 2 context, with
+# WARP (Windows' own software rasteriser) as its CPU adapter, the start-up OpenGL check and the
+# start-up failure message box (src/launch/render_fallback.rs). Windows only: other platforms keep OpenGL alone.
+[target.'cfg(windows)'.dependencies]
+eframe = { workspace = true, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_UI_WindowsAndMessaging"] }
+
 # Finder "open documents" events (src/macos_open.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

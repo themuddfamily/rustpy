@@ -1,7 +1,7 @@
 {
   "format": 1,
   "input_sha256": {
-    "Cargo.lock": "77c65f5b7c77b7309999939d577a3715ff5c1c7cfdb1605edc7c4449367666f1",
+    "Cargo.lock": "c6ce8a48a7edb79c994e3cbffb144f2394bb7f16b8493d977272542fba4e7b74",
     "packaging/cargo-license-overrides.json": "8470a6b4ea9444a9c6a4c50e1e51cc597ea71ba9c1b65ff87e5ba5194777112a",
     "packaging/cargo-license-overrides/AccessKit--accesskit-1bbcf100942b/AUTHORS": "3bab8c36f6a85657504aaefb37c7ff34e29b8c917290f3d28a1f0920c992e502",
     "packaging/cargo-license-overrides/AccessKit--accesskit-1bbcf100942b/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
@@ -6479,6 +6479,29 @@
       ]
     },
     {
+      "package": "gpu-allocator@0.28.0",
+      "license": "MIT OR Apache-2.0",
+      "selected_terms": [
+        "MIT"
+      ],
+      "source_url": "https://crates.io/api/v1/crates/gpu-allocator/0.28.0/download",
+      "source_sha256": "51255ea7cfaadb6c5f1528d43e92a82acb2b96c43365989a28b2d44ee38f8795",
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "covered_source_bundled": false,
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "text_sha256": "0178e21322b0e88aa3aeb3146f6a9611bc1f8df6d98bdfb34be28b9dd56a8107"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "text_sha256": "ad41be6cc6538b29b9346648f41432b5e460bad6be073b5eeaa41320ea2921dc"
+        }
+      ]
+    },
+    {
       "package": "granit-parser@2.0.0",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
@@ -10175,6 +10198,25 @@
       ]
     },
     {
+      "package": "ordered-float@5.5.1",
+      "license": "MIT",
+      "selected_terms": [
+        "MIT"
+      ],
+      "source_url": "https://crates.io/api/v1/crates/ordered-float/5.5.1/download",
+      "source_sha256": "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab",
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "covered_source_bundled": false,
+      "texts": [
+        {
+          "path": "LICENSE-MIT",
+          "text_sha256": "f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4"
+        }
+      ]
+    },
+    {
       "package": "ordered-stream@0.2.0",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
@@ -10929,6 +10971,29 @@
       ]
     },
     {
+      "package": "pollster@1.0.3",
+      "license": "MIT OR Apache-2.0",
+      "selected_terms": [
+        "MIT"
+      ],
+      "source_url": "https://crates.io/api/v1/crates/pollster/1.0.3/download",
+      "source_sha256": "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab",
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "covered_source_bundled": false,
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "text_sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "text_sha256": "cc02a53316678ca2575cc69d12daa7b1833935d4b7742c31fbab7bd74a481077"
+        }
+      ]
+    },
+    {
       "package": "polycool@0.4.0",
       "license": "MIT OR Apache-2.0",
       "selected_terms": [
@@ -11099,6 +11164,29 @@
         {
           "path": "LICENSE",
           "text_sha256": "7ca6700600dfa9c9497bf5556365067daa802c871ea78239f129309c7a2048f7"
+        }
+      ]
+    },
+    {
+      "package": "presser@0.3.1",
+      "license": "MIT OR Apache-2.0",
+      "selected_terms": [
+        "MIT"
+      ],
+      "source_url": "https://crates.io/api/v1/crates/presser/0.3.1/download",
+      "source_sha256": "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa",
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "covered_source_bundled": false,
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "text_sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "text_sha256": "090a294a492ab2f41388252312a65cf2f0e423330b721a68c6665ac64766753b"
         }
       ]
     },
@@ -11606,6 +11694,29 @@
         {
           "path": "LICENSE-MIT",
           "text_sha256": "209fbbe0ad52d9235e37badf9cadfe4dbdc87203179c0899e738b39ade42177b"
+        }
+      ]
+    },
+    {
+      "package": "range-alloc@0.1.5",
+      "license": "MIT OR Apache-2.0",
+      "selected_terms": [
+        "MIT"
+      ],
+      "source_url": "https://crates.io/api/v1/crates/range-alloc/0.1.5/download",
+      "source_sha256": "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08",
+      "lockfiles": [
+        "Cargo.lock"
+      ],
+      "covered_source_bundled": false,
+      "texts": [
+        {
+          "path": "LICENSE.APACHE",
+          "text_sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9"
+        },
+        {
+          "path": "LICENSE.MIT",
+          "text_sha256": "ba00052102ed87948bb8822d6e1c496260c83042887b22bb5caad922ec025a60"
         }
       ]
     },
@@ -18761,5 +18872,5 @@
       ]
     }
   ],
-  "notice_sha256": "e04712de6fbbad591dea0bcb8efb2f46713807f9b650fdebe533a9118348831d"
+  "notice_sha256": "03212dda33dd003c528755abdc7a1344616549ea46234b4aadb411059330bc9d"
 }
