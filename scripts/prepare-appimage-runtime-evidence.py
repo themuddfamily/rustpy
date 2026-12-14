@@ -184,8 +184,9 @@ Ubuntu source packages of the static C library and compiler runtime objects that
 linked (retained here as their exact .dsc, upstream and Debian archives):
 {ubuntu}
 Build steps (PREFIX is an empty staging directory; CC=musl-gcc; CFLAGS adds
--ffunction-sections -fdata-sections -Os and a directory of links to the Ubuntu
-linux-libc-dev kernel UAPI headers, which provide type and constant definitions only):
+-ffunction-sections -fdata-sections -Os, on aarch64 -mno-outline-atomics, and a directory
+of links to the Ubuntu linux-libc-dev kernel UAPI headers, which provide type and constant
+definitions only):
  1. zlib: ./configure --static --prefix=PREFIX; make; make install
  2. zstd: make -C lib install-static install-includes install-pc PREFIX=PREFIX
  3. mimalloc: cmake -DMI_BUILD_SHARED=OFF -DMI_BUILD_OBJECT=OFF -DMI_BUILD_TESTS=OFF

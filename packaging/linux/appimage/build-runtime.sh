@@ -30,9 +30,11 @@ OUT="$(cd -- "$1" && pwd)"
 for tool in musl-gcc meson ninja cmake autoreconf libtoolize pkg-config make dpkg-query strip; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required (see --help)"
 done
+# Ubuntu's GCC defaults to outline atomics on aarch64, whose libgcc helper needs glibc's
+# __getauxval; inline atomics keep the runtime free of it, as with upstream's Alpine build.
 case "$(uname -m)" in
-  x86_64) ARCH=x86_64 ;;
-  aarch64) ARCH=aarch64 ;;
+  x86_64) ARCH=x86_64; ARCH_CFLAGS='' ;;
+  aarch64) ARCH=aarch64; ARCH_CFLAGS='-mno-outline-atomics' ;;
   *) die "unsupported architecture: $(uname -m)" ;;
 esac
 MULTIARCH="$(gcc -print-multiarch)"
@@ -59,7 +61,7 @@ mkdir -p -- "$BUILD/kernel-headers"
 ln -s /usr/include/linux /usr/include/asm-generic "$BUILD/kernel-headers/"
 ln -s "/usr/include/$MULTIARCH/asm" "$BUILD/kernel-headers/asm"
 export CC=musl-gcc
-export CFLAGS="-ffunction-sections -fdata-sections -Os -isystem $BUILD/kernel-headers"
+export CFLAGS="-ffunction-sections -fdata-sections -Os $ARCH_CFLAGS -isystem $BUILD/kernel-headers"
 # Only the libraries built here are visible to pkg-config, never the host's.
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 unset PKG_CONFIG_PATH
@@ -90,7 +92,7 @@ done
 RUNTIME_SRC="$BUILD/src/type2-runtime/src/runtime"
 COMMIT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtime_sources"][0]["commit"])' "$ROOT/packaging/linux/appimage/runtime-sources.json")"
 "$CC" -std=gnu99 -Os -D_FILE_OFFSET_BITS=64 -DGIT_COMMIT="\"https://github.com/AppImage/type2-runtime/commit/${COMMIT:0:7}\"" \
-  -ffunction-sections -fdata-sections -Wall -isystem "$BUILD/kernel-headers" \
+  -ffunction-sections -fdata-sections -Wall $ARCH_CFLAGS -isystem "$BUILD/kernel-headers" \
   -I"$PREFIX/include/squashfuse" -I"$PREFIX/include/fuse3" -I"$PREFIX/include" \
   -c "$RUNTIME_SRC/runtime.c" -o "$BUILD/runtime.o"
 "$CC" -T "$RUNTIME_SRC/data_sections.ld" -Wl,--gc-sections -static-pie -o "$BUILD/runtime" "$BUILD/runtime.o" \
