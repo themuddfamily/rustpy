@@ -413,6 +413,7 @@ Notes:
 | `RUSTPY_SMOKE_UNTRUSTED` | `scripts/smoke.sh` only: any non-empty value leaves `RUSTPY_TRUST_ALL` unset, to test the trust dialog and safe mode |
 | `RUSTPY_SMOKE_DELAY` | seconds to wait before the `--screenshot` capture (default 2.5) |
 | `RUSTPY_DAP_TRACE` | any value: print the Debug Adapter Protocol traffic to stderr (not to the log file) |
+| `RUSTPY_NO_ERROR_DIALOG` | any value: on Windows, report a window that cannot be drawn (no OpenGL 2.0 and no Direct3D 12) only in the log and on stderr, without the message box, for unattended runs |
 | `RUST_LOG` | the `env_logger` filter (default `info`) |
 
 ## Headless smoke tests (`scripts/smoke.sh`)

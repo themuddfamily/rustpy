@@ -106,7 +106,7 @@ impl IdeApp {
                 self.notify(
                     NotificationKind::Info,
                     "Project Setup",
-                    "Software rendering is active",
+                    reason.title(),
                     reason.message(),
                     vec![(
                         "Appearance Settings".to_string(),

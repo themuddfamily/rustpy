@@ -103,8 +103,13 @@ workflow) runs the same `.bat` under Windows PowerShell 5.1 on `windows-2025`
 (and, with `arm64` ticked, `windows-11-arm`) against the latest release's x64
 portable zip or, with `run_id`, the x64 package artifact of a release-workflow
 run or CI's x64 test package, and keeps the zip as an artifact. Hosted runners
-have no OpenGL 2 driver, so that workflow alone places Mesa's `opengl32.dll`
-beside `rustpy.exe` (llvmpipe on x64). Mesa publishes no Windows arm64 build,
+have no OpenGL 2 driver, so by default that workflow alone places Mesa's
+`opengl32.dll` beside `rustpy.exe` (llvmpipe on x64) to check the OpenGL
+renderer. With the `mesa` input unticked it does not, and the script runs with
+`-NoOpenGl2`: RustPy must notice that OpenGL 2 is missing, restart with its
+Direct3D 12 renderer (WARP, Windows' software rasteriser, on the runner), run
+the whole tour and name `renderer: Direct3D 12` in its log. The script also
+checks in every run that the log names the renderer. Mesa publishes no Windows arm64 build,
 so the ARM64 leg runs the x64 package under Windows 11's x64 emulation with
 Mesa's softpipe: it checks Windows 11 and NVDA on ARM64, not the native arm64
 binary. That leg is experimental and does not fail the workflow (softpipe is

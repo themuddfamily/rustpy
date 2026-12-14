@@ -13,6 +13,10 @@ on:
         description: Also run on windows-11-arm (experimental; the x64 package under emulation)
         type: boolean
         default: false
+      mesa:
+        description: Place Mesa's software OpenGL beside rustpy.exe; off = no OpenGL 2 driver, checks RustPy's Direct3D 12 fallback
+        type: boolean
+        default: true
 permissions:
   contents: read
   actions: read
@@ -89,18 +93,12 @@ jobs:
           "found=true" >> $env:GITHUB_OUTPUT
           "dir=$dir" >> $env:GITHUB_OUTPUT
           Get-ChildItem -Recurse $dir | Select-Object -First 20 FullName, Length | Format-Table -AutoSize
-      # Hosted runners have no OpenGL 2 driver (only "GDI Generic" OpenGL 1.1), which RustPy's
-      # renderer needs. Runner only: Mesa's llvmpipe opengl32.dll is placed beside rustpy.exe
-      # (an app-local copy; nothing is installed). On a PC the graphics driver provides OpenGL.
-      - name: Software OpenGL beside rustpy.exe (hosted runner only)
+      - name: Copy the build under test
         if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
         id: app
         shell: pwsh
         env:
           BUILD: ${{ steps.build.outputs.dir }}
-          MESA_VERSION: 26.3.1
-          MESA_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
-          MESA_ARCH: x64
         run: |
           $ErrorActionPreference = 'Stop'
           $app = Join-Path $env:RUNNER_TEMP 'app-under-test'
@@ -113,7 +111,23 @@ jobs:
             Expand-Archive $zip.FullName $app
           }
           $exe = Get-ChildItem -Recurse $app -Filter rustpy.exe | Select-Object -First 1
+          if (Get-ChildItem $exe.Directory.FullName -Filter opengl32.dll) { throw "the build under test carries its own opengl32.dll" }
           "dir=$($exe.Directory.FullName)" >> $env:GITHUB_OUTPUT
+      # Hosted runners have no OpenGL 2 driver (only "GDI Generic" OpenGL 1.1). With the mesa
+      # input on (the default), Mesa's llvmpipe opengl32.dll is placed beside rustpy.exe (an
+      # app-local copy; nothing is installed), so the run checks RustPy drawing with OpenGL.
+      # With it off, RustPy finds no OpenGL 2 and must draw with Direct3D 12 (WARP on the runner),
+      # which the script checks with -NoOpenGl2.
+      - name: Software OpenGL beside rustpy.exe (hosted runner only)
+        if: steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true' && inputs.mesa
+        shell: pwsh
+        env:
+          APP: ${{ steps.app.outputs.dir }}
+          MESA_VERSION: 26.3.1
+          MESA_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
+          MESA_ARCH: x64
+        run: |
+          $ErrorActionPreference = 'Stop'
           $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
           $url = "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA_VERSION/mesa3d-$env:MESA_VERSION-release-msvc.7z"
           Invoke-WebRequest $url -OutFile $archive
@@ -124,8 +138,8 @@ jobs:
           if ($LASTEXITCODE) { throw "7z failed" }
           $dlls = @(Get-ChildItem (Join-Path $mesa $env:MESA_ARCH) -Filter *.dll | Where-Object { $_.Name -match '^(opengl32|libgallium_wgl|libglapi)\.dll$' })
           if (-not @($dlls | Where-Object Name -eq 'opengl32.dll').Count) { throw "no opengl32.dll for $env:MESA_ARCH in Mesa $env:MESA_VERSION" }
-          $dlls | Copy-Item -Destination $exe.Directory.FullName
-          Write-Host "Mesa $env:MESA_VERSION ($env:MESA_ARCH): $($dlls.Name -join ', ') beside $($exe.FullName)"
+          $dlls | Copy-Item -Destination $env:APP
+          Write-Host "Mesa $env:MESA_VERSION ($env:MESA_ARCH): $($dlls.Name -join ', ') beside rustpy.exe in $env:APP"
       # The Windows 11 image shows Windows' "Choose privacy settings for your device" window about
       # a minute after sign-in, and it takes the foreground. Disposable runner only: turn the
       # privacy experience off by policy and close its window if it is already open.
@@ -149,14 +163,15 @@ jobs:
           # llvmpipe's JIT code fails under x64 emulation on ARM64 (illegal instruction); the
           # ARM64 leg draws with softpipe, Mesa's non-JIT rasterizer.
           GALLIUM_DRIVER: ${{ matrix.runner == 'windows-11-arm' && 'softpipe' || 'llvmpipe' }}
+          NO_OPENGL2: ${{ !inputs.mesa && '-NoOpenGl2' || '' }}
         run: |
-          echo Build under test: ${{ steps.build.outputs.description }}
-          call qa\windows\run-nvda-acceptance.bat -RustPy "${{ steps.app.outputs.dir }}" -OutputDir "%RESULTS%"
+          echo Build under test: ${{ steps.build.outputs.description }} (Mesa software OpenGL: ${{ inputs.mesa }})
+          call qa\windows\run-nvda-acceptance.bat -RustPy "${{ steps.app.outputs.dir }}" -OutputDir "%RESULTS%" %NO_OPENGL2%
       - name: Upload the result zip
         if: always() && steps.gate.outputs.run == 'true' && steps.build.outputs.found == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: windows-acceptance-${{ matrix.runner }}-${{ github.run_attempt }}
+          name: windows-acceptance-${{ matrix.runner }}${{ !inputs.mesa && '-no-opengl2' || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nvda-results/*.zip
           if-no-files-found: warn
           retention-days: 30
