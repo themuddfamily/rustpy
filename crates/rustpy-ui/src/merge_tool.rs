@@ -399,26 +399,34 @@ impl eframe::App for DiffApp {
             }
         }
         let theme = self.theme.clone();
-        egui::Panel::top("diff_header").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(&self.header).strong());
-            if let Some(p) = self.panes.get(self.selected) {
-                let text = if p.diff.changes == 0 {
-                    "Contents are identical".to_string()
-                } else {
-                    format!("{} changed line(s)", p.diff.changes)
-                };
-                ui.label(egui::RichText::new(text).color(theme.text_dim));
-            }
-            pane_tabs(ui, &self.panes, &mut self.selected);
-            ui.add_space(2.0);
-        });
+        egui::Panel::top("diff_header")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(&self.header).strong());
+                if let Some(p) = self.panes.get(self.selected) {
+                    let text = if p.diff.changes == 0 {
+                        "Contents are identical".to_string()
+                    } else {
+                        format!("{} changed line(s)", p.diff.changes)
+                    };
+                    ui.label(egui::RichText::new(text).color(theme.text_dim));
+                }
+                pane_tabs(ui, &self.panes, &mut self.selected);
+                ui.add_space(2.0);
+            });
         if let Some(directory) = &mut self.directory {
             let selected = egui::Panel::left("standalone_directory_inventory")
                 .resizable(true)
                 .default_size(460.0)
                 .show(ui, |ui| directory.show(ui))
                 .inner;
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "standalone_directory_inventory",
+                crate::a11y::PanelEdge::Left,
+                crate::i18n::tr_static("Directory file list width"),
+            );
             if let Some((left, right)) = selected {
                 match prepare_diff(&DiffArgs {
                     left,
@@ -768,71 +776,75 @@ impl eframe::App for MergeApp {
             }
             return;
         }
-        egui::Panel::top("merge_header").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(format!("Merge Revisions for {}", self.output.display()))
-                    .strong(),
-            );
-            ui.label(
-                egui::RichText::new(&self.header)
-                    .color(theme.text_dim)
-                    .small(),
-            );
-            ui.add_space(2.0);
-        });
-        egui::Panel::bottom("merge_buttons").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Accept Left")
-                    .on_hover_text("Use the left file as the result")
-                    .clicked()
-                {
-                    self.result = self.left.clone();
-                }
-                if ui
-                    .button("Accept Right")
-                    .on_hover_text("Use the right file as the result")
-                    .clicked()
-                {
-                    self.result = self.right.clone();
-                }
-                if ui
-                    .button("Reset")
-                    .on_hover_text("Start over from the automatic merge")
-                    .clicked()
-                {
-                    self.result = self.initial.clone();
-                }
-                if found.is_empty() {
-                    ui.label(
-                        egui::RichText::new("All conflicts are resolved").color(theme.success),
-                    );
-                } else {
-                    ui.label(
-                        egui::RichText::new(format!("{} conflict(s) left", found.len()))
-                            .color(theme.warning),
-                    );
-                }
-                if let Some(e) = &self.error {
-                    ui.label(egui::RichText::new(e).color(theme.error));
-                }
-                crate::theme::spacing::dialog_buttons_right(ui, |ui| {
-                    if ui.button("Cancel").clicked() {
-                        self.cancel(&ctx);
-                    }
-                    if ui.button(egui::RichText::new("Apply").strong()).clicked() {
-                        if found.is_empty() {
-                            self.apply(&ctx);
-                        } else {
-                            self.confirm_apply = true;
-                        }
-                    }
-                });
+        egui::Panel::top("merge_header")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("Merge Revisions for {}", self.output.display()))
+                        .strong(),
+                );
+                ui.label(
+                    egui::RichText::new(&self.header)
+                        .color(theme.text_dim)
+                        .small(),
+                );
+                ui.add_space(2.0);
             });
-            ui.add_space(4.0);
-        });
+        egui::Panel::bottom("merge_buttons")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Accept Left")
+                        .on_hover_text("Use the left file as the result")
+                        .clicked()
+                    {
+                        self.result = self.left.clone();
+                    }
+                    if ui
+                        .button("Accept Right")
+                        .on_hover_text("Use the right file as the result")
+                        .clicked()
+                    {
+                        self.result = self.right.clone();
+                    }
+                    if ui
+                        .button("Reset")
+                        .on_hover_text("Start over from the automatic merge")
+                        .clicked()
+                    {
+                        self.result = self.initial.clone();
+                    }
+                    if found.is_empty() {
+                        ui.label(
+                            egui::RichText::new("All conflicts are resolved").color(theme.success),
+                        );
+                    } else {
+                        ui.label(
+                            egui::RichText::new(format!("{} conflict(s) left", found.len()))
+                                .color(theme.warning),
+                        );
+                    }
+                    if let Some(e) = &self.error {
+                        ui.label(egui::RichText::new(e).color(theme.error));
+                    }
+                    crate::theme::spacing::dialog_buttons_right(ui, |ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.cancel(&ctx);
+                        }
+                        if ui.button(egui::RichText::new("Apply").strong()).clicked() {
+                            if found.is_empty() {
+                                self.apply(&ctx);
+                            } else {
+                                self.confirm_apply = true;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            });
         let h = ui.available_height();
         egui::Panel::bottom("merge_diff")
             .resizable(true)
@@ -845,6 +857,12 @@ impl eframe::App for MergeApp {
                         .ui(ui, &theme, self.mono.clone(), &p.left_title, &p.right_title);
                 }
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "merge_diff",
+            crate::a11y::PanelEdge::Bottom,
+            crate::i18n::tr_static("Merge diff pane height"),
+        );
         let mut resolve_one: Option<(usize, Resolution)> = None;
         egui::Panel::left("merge_conflicts")
             .resizable(true)
@@ -902,6 +920,12 @@ impl eframe::App for MergeApp {
                         }
                     });
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "merge_conflicts",
+            crate::a11y::PanelEdge::Left,
+            crate::i18n::tr_static("Conflicts list width"),
+        );
         if let Some((i, how)) = resolve_one {
             if let Some(c) = found.get(i) {
                 self.result = resolve(&self.result, c, how);

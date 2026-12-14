@@ -710,6 +710,12 @@ impl DebugPanel {
                     }
                 }
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "debug_frames",
+            crate::a11y::PanelEdge::Left,
+            crate::i18n::tr_static("Frames pane width"),
+        );
         let changed = self.inline.changed_names(session);
         egui::ScrollArea::vertical()
             .id_salt("debug_vars")

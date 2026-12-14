@@ -556,6 +556,12 @@ impl PackagesPanel {
                             }
                         });
                 });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "pip_log",
+                crate::a11y::PanelEdge::Bottom,
+                crate::i18n::tr_static("Package log height"),
+            );
         }
         // Installed list (left) and details (right).
         egui::Panel::left("pkg_list")
@@ -705,6 +711,12 @@ impl PackagesPanel {
                     }
                 }
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "pkg_list",
+            crate::a11y::PanelEdge::Left,
+            crate::i18n::tr_static("Package list width"),
+        );
         egui::ScrollArea::vertical().id_salt("pkg_details").auto_shrink([false, false]).show(ui, |ui| {
             // PyPI lookup result.
             if self.pypi_rx.is_some() {

@@ -678,6 +678,12 @@ impl TestPanel {
                             }
                         });
                 });
+            crate::a11y::panel_splitter(
+                ui.ctx(),
+                "tests_output",
+                crate::a11y::PanelEdge::Bottom,
+                crate::i18n::tr_static("Test output height"),
+            );
         }
         egui::Panel::left("tests_tree")
             .resizable(true)
@@ -705,6 +711,12 @@ impl TestPanel {
                         }
                     });
             });
+        crate::a11y::panel_splitter(
+            ui.ctx(),
+            "tests_tree",
+            crate::a11y::PanelEdge::Left,
+            crate::i18n::tr_static("Test tree width"),
+        );
         // Details of the selected test.
         egui::ScrollArea::vertical()
             .id_salt("tests_details")

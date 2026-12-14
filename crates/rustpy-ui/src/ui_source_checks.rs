@@ -426,3 +426,166 @@ fn the_context_menu_check_reads_the_whole_prologue() {
         "a wrapper after the first item does not count"
     );
 }
+
+/// The index of the bracket closing the group whose contents start at
+/// `start` (just after its opening bracket).
+fn group_end(src: &str, start: usize) -> usize {
+    let mut i = start;
+    loop {
+        let end = statement_end(src, i);
+        if end < src.len() && matches!(src.as_bytes()[end], b',' | b';') {
+            i = end + 1;
+        } else {
+            return end;
+        }
+    }
+}
+
+/// The byte ranges of `src` inside `#[cfg(test)] mod … { … }` blocks.
+fn test_module_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
+    let module = regex::Regex::new(
+        r"#\[cfg\([^\]]*\btest\b[^\]]*\)\]\s*(?:pub(?:\([\w:]+\))?\s+)?mod\s+\w+\s*\{",
+    )
+    .unwrap();
+    module
+        .find_iter(src)
+        .map(|found| found.start()..group_end(src, found.end()))
+        .collect()
+}
+
+/// `src[start..end]` without its `{ … }` blocks (closures), so a method
+/// chain keeps its own calls and arguments but not those of its contents.
+fn without_blocks(src: &str, start: usize, end: usize) -> String {
+    let mut out = String::new();
+    let mut i = start;
+    while i < end {
+        let c = src[i..].chars().next().unwrap();
+        if c == '{' {
+            i = group_end(src, i + 1) + 1;
+            continue;
+        }
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Resizable panels in `src` whose resize handle is not described as a
+/// splitter: `(line, panel id)` for every `Panel::left/right/top/bottom`
+/// outside the test modules whose chain does not turn resizing off with
+/// `.resizable(false)` and whose id is not the panel argument of an
+/// `a11y::panel_splitter(…)` call in the same file. egui panels are
+/// resizable by default, and every resize handle is a Tab stop.
+fn unnamed_splitter_panels(src: &str) -> Vec<(usize, String)> {
+    let tests = test_module_ranges(src);
+    let splitter_panels: Vec<String> = src
+        .match_indices("panel_splitter(")
+        .filter_map(|(at, call)| {
+            let first = statement_end(src, at + call.len());
+            // The panel is the second argument.
+            (src.as_bytes().get(first) == Some(&b',')).then(|| {
+                src[first + 1..statement_end(src, first + 1)]
+                    .trim()
+                    .to_owned()
+            })
+        })
+        .collect();
+    let panel = regex::Regex::new(r"Panel::(?:left|right|top|bottom)\(").unwrap();
+    panel
+        .find_iter(src)
+        .filter(|found| !tests.iter().any(|range| range.contains(&found.start())))
+        .filter(|found| {
+            let line_start = src[..found.start()].rfind('\n').map_or(0, |n| n + 1);
+            !src[line_start..found.start()]
+                .trim_start()
+                .starts_with("//")
+        })
+        .filter_map(|found| {
+            let id = src[found.end()..statement_end(src, found.end())].trim();
+            let chain = without_blocks(src, found.start(), statement_end(src, found.start()));
+            let fixed = chain.contains(".resizable(false)");
+            let named = splitter_panels.iter().any(|panel| panel == id);
+            (!fixed && !named).then(|| {
+                (
+                    src[..found.start()].matches('\n').count() + 1,
+                    id.to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn splitter_lint_finds_resizable_panels_without_a_name() {
+    let p = concat!("egui::Panel", "::");
+    let src = format!(
+        "fn f(ui: &mut Ui) {{\n    {p}left(\"tree\").show(ui, |ui| {{}});\n    \
+         {p}top(\"bar\").resizable(false).show(ui, |ui| {{}});\n    \
+         {p}right(\"pane\").resizable(true).show(ui, |ui| {{}});\n    \
+         crate::a11y::panel_splitter(ui.ctx(), \"pane\", PanelEdge::Right, \"Pane width\");\n    \
+         {p}bottom(id).show(ui, |ui| {{ x.resizable(false); }});\n}}\n\
+         #[cfg(test)]\nmod tests {{\n    fn t() {{ {p}left(\"fixture\").show(ui, |ui| {{}}); }}\n}}\n"
+    );
+    assert_eq!(
+        unnamed_splitter_panels(&src),
+        vec![(2, "\"tree\"".to_owned()), (6, "id".to_owned())]
+    );
+}
+
+/// Every resizable panel's resize handle is a named splitter that the arrow
+/// keys move, or the panel is not resizable: NVDA read the Settings page list
+/// divider, a Tab stop egui leaves unnamed, as an empty "custom" element.
+#[test]
+fn every_resizable_panel_has_a_named_splitter() {
+    // (file, panel id, reason)
+    const ALLOWED: &[(&str, &str, &str)] = &[
+        (
+            "rustpy-ui/src/app/bottom_dock.rs",
+            "id",
+            "tool_panel_resize_accessibility names the bottom tool window splitter",
+        ),
+        (
+            "rustpy-ui/src/app/tool_windows.rs",
+            "\"project_panel\"",
+            "tool_panel_resize_accessibility names the left tool window splitter",
+        ),
+        (
+            "rustpy-ui/src/app/tab_presentation.rs",
+            "id",
+            "the vertical tab bar is chained .resizable(false) through `panel`",
+        ),
+    ];
+    let mut problems = Vec::new();
+    let mut panels = 0;
+    for (file, shown) in ui_sources() {
+        let shown = shown.replace('\\', "/");
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if stem.ends_with("tests") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&file).unwrap();
+        panels += src.matches("panel_splitter(").count();
+        for (line, id) in unnamed_splitter_panels(&src) {
+            if !ALLOWED
+                .iter()
+                .any(|(path, allowed, _)| *path == shown && *allowed == id)
+            {
+                problems.push(format!("{shown}:{line} ({id})"));
+            }
+        }
+    }
+    assert!(
+        panels > 20,
+        "resizable panels name their splitters ({panels})"
+    );
+    assert!(
+        problems.is_empty(),
+        "resizable panels whose resize handle is an unnamed Tab stop (call \
+         crate::a11y::panel_splitter(ui.ctx(), <panel id>, PanelEdge::…, tr_static(\"… width\")) \
+         after showing the panel, or chain .resizable(false) when it should not be resized):\n{}",
+        problems.join("\n")
+    );
+}

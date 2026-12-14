@@ -64,20 +64,13 @@ impl IdeApp {
                 ToolDimension::LeftWidth => self.layout.left_width,
                 ToolDimension::BottomHeight => self.layout.bottom_height,
             };
-            ctx.accesskit_node_builder(id, |node| {
-                node.set_role(egui::accesskit::Role::Splitter);
-                node.set_label(label);
-                node.set_orientation(orientation);
-                node.set_numeric_value(f64::from(size));
-                node.set_description(match dimension {
-                    ToolDimension::LeftWidth => {
-                        "Use Left and Right arrow keys to resize; Tab moves to the next control."
-                    }
-                    ToolDimension::BottomHeight => {
-                        "Use Up and Down arrow keys to resize; Tab moves to the next control."
-                    }
-                });
-            });
+            crate::a11y::splitter(
+                ctx,
+                id,
+                crate::i18n::tr_static(label),
+                orientation,
+                f64::from(size),
+            );
         }
     }
 

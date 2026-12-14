@@ -321,3 +321,183 @@ fn navigation_bar_keyboard_owner_has_an_accessible_name() {
     }
     assert!(named, "the navigation bar's keyboard owner has no name");
 }
+
+/// Focusable nodes of `update` that a screen reader can only announce by
+/// their role: no name of their own and no label relation. NVDA read the
+/// Settings page list divider (egui's panel resize handle) as an empty
+/// "custom" element.
+fn unnamed_focusable_nodes(update: &egui::accesskit::TreeUpdate) -> Vec<String> {
+    let parents: std::collections::HashMap<_, _> = update
+        .nodes
+        .iter()
+        .flat_map(|(id, n)| n.children().iter().map(move |child| (*child, *id)))
+        .collect();
+    let nodes: std::collections::HashMap<_, _> = update.nodes.iter().cloned().collect();
+    // The nearest named ancestor, to tell where an unnamed element is.
+    let context = |mut id| {
+        while let Some(parent) = parents.get(&id) {
+            id = *parent;
+            if let Some(label) = nodes.get(&id).and_then(|n| n.label()) {
+                return label.to_owned();
+            }
+        }
+        String::new()
+    };
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.supports_action(egui::accesskit::Action::Focus))
+        .filter(|(_, n)| n.label().is_none_or(str::is_empty) && n.labelled_by().is_empty())
+        // A label's name is its text.
+        .filter(|(_, n)| {
+            !(n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|v| !v.is_empty()))
+        })
+        .map(|(id, n)| {
+            let bounds = n.bounds().unwrap_or_default();
+            format!(
+                "{:?} @{:.0},{:.0} {:.0}x{:.0} in '{}'",
+                n.role(),
+                bounds.x0,
+                bounds.y0,
+                bounds.width(),
+                bounds.height(),
+                context(*id)
+            )
+        })
+        .collect()
+}
+
+fn settings_frame(
+    app: &mut IdeApp,
+    ctx: &egui::Context,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> egui::accesskit::TreeUpdate {
+    let output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(time),
+            events,
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| app.settings_window(ui.ctx()),
+    );
+    let update = output.platform_output.accesskit_update.clone().unwrap();
+    output.drop_without_applying_deltas();
+    update
+}
+
+#[test]
+fn settings_window_has_no_unnamed_focusable_element_and_a_named_page_list_splitter() {
+    let (_root, mut app, ctx) = fixture();
+    app.handle_action(Action::Settings, &ctx);
+    // The page the Windows acceptance run dumps with UI Automation.
+    app.settings_ui.page = settings_ui::SettingsPage::Accessibility;
+    let mut update = settings_frame(&mut app, &ctx, 0.1, vec![]);
+    for step in 1..3 {
+        update = settings_frame(&mut app, &ctx, 0.1 + step as f64 * 0.02, vec![]);
+    }
+    let unnamed = unnamed_focusable_nodes(&update);
+    assert!(
+        unnamed.is_empty(),
+        "unnamed focusable Settings elements: {unnamed:?}"
+    );
+    let handle = egui::Id::new("settings_tree").with("__resize");
+    let splitter = update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == handle.accesskit_id())
+        .map(|(_, n)| n)
+        .expect("the page list resize handle is exposed");
+    assert_eq!(splitter.role(), egui::accesskit::Role::Splitter);
+    assert_eq!(splitter.label(), Some("Settings page list width"));
+    assert_eq!(
+        splitter.orientation(),
+        Some(egui::accesskit::Orientation::Vertical)
+    );
+    assert!(splitter.description().unwrap().contains("arrow keys"));
+    // The focused splitter moves with the arrow keys, through the same panel
+    // state the mouse drag changes.
+    let width = |ctx: &egui::Context| {
+        egui::PanelState::load(ctx, egui::Id::new("settings_tree"))
+            .unwrap()
+            .outer_rect
+            .width()
+    };
+    let before = width(&ctx);
+    ctx.memory_mut(|memory| memory.request_focus(handle));
+    settings_frame(&mut app, &ctx, 0.2, vec![]);
+    settings_frame(
+        &mut app,
+        &ctx,
+        0.22,
+        key(egui::Key::ArrowRight, egui::Modifiers::NONE),
+    );
+    let update = settings_frame(&mut app, &ctx, 0.24, vec![]);
+    assert!(
+        (width(&ctx) - before - crate::a11y::SPLITTER_STEP).abs() < 2.0,
+        "{before} -> {}",
+        width(&ctx)
+    );
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(handle));
+    let value = update
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == handle.accesskit_id())
+        .and_then(|(_, n)| n.numeric_value())
+        .unwrap();
+    assert!((value - f64::from(width(&ctx))).abs() < 2.0, "{value}");
+    settings_frame(
+        &mut app,
+        &ctx,
+        0.26,
+        key(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+    );
+    settings_frame(&mut app, &ctx, 0.28, vec![]);
+    assert!((width(&ctx) - before).abs() < 2.0);
+}
+
+/// The whole IDE frame, with a split editor and the tool windows open: every
+/// Tab stop has a name, so the panel resize handles are named splitters and
+/// the toolbars and status bar have none.
+#[test]
+fn main_frame_has_no_unnamed_focusable_element() {
+    let (_root, mut app, ctx) = fixture();
+    app.bottom = Some(BottomTool::Problems);
+    app.handle_action(Action::SplitVertically, &ctx);
+    let mut native = eframe::Frame::_new_kittest();
+    let mut update = None;
+    for step in 0..4 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.1 + step as f64 * 0.02),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 850.0))),
+                ..Default::default()
+            },
+            |ui| eframe::App::ui(&mut app, ui, &mut native),
+        );
+        update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+    }
+    let update = update.unwrap();
+    let splitters: Vec<&str> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Splitter)
+        .filter_map(|(_, n)| n.label())
+        .collect();
+    for name in [
+        "Left tool window width",
+        "Bottom tool window height",
+        "First editor group width",
+    ] {
+        assert!(splitters.contains(&name), "{name} in {splitters:?}");
+    }
+    let unnamed = unnamed_focusable_nodes(&update);
+    assert!(
+        unnamed.is_empty(),
+        "unnamed focusable IDE elements: {unnamed:?}"
+    );
+}

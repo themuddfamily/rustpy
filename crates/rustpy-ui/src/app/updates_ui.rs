@@ -724,7 +724,7 @@ impl IdeApp {
                 }
                 ui.label(egui::RichText::new(facts).color(theme.text_dim));
                 ui.separator();
-                egui::Panel::bottom("rustpy_update_buttons").show_separator_line(true).show(ui, |ui| {
+                egui::Panel::bottom("rustpy_update_buttons").resizable(false).show_separator_line(true).show(ui, |ui| {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui.button("Ignore This Update").on_hover_text("Do not offer this version again").clicked() {
@@ -837,6 +837,7 @@ impl IdeApp {
             .open(&mut open)
             .show_modeless(ctx, |ui| {
                 egui::Panel::bottom("rustpy_whats_new_buttons")
+                    .resizable(false)
                     .show_separator_line(true)
                     .show(ui, |ui| {
                         ui.add_space(4.0);

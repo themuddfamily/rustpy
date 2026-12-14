@@ -62,9 +62,9 @@ impl IdeApp {
         let view = tab.view.id;
         let theme = self.theme.clone();
         let panel = if self.settings.editor.breadcrumbs_at_top {
-            egui::Panel::top(view.with("breadcrumbs-top"))
+            egui::Panel::top(view.with("breadcrumbs-top")).resizable(false)
         } else {
-            egui::Panel::bottom(view.with("breadcrumbs-bottom"))
+            egui::Panel::bottom(view.with("breadcrumbs-bottom")).resizable(false)
         };
         let mut jump = None;
         panel

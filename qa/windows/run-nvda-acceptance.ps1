@@ -1082,7 +1082,10 @@ try {
     $Before = $Stops.Count
     $Button = Seek-Focus 'seek the Test notification announcement button' 'test notification announcement' 60
     $Visited = Stops-Since $Before
-    [void](Dump-Uia 'b-settings-accessibility' (Ide-Pids $Proc.Id))
+    $SettingsDump = Dump-Uia 'b-settings-accessibility' (Ide-Pids $Proc.Id)
+    # The resize handle between the page list and the page is a named splitter, not an empty custom element.
+    $SplitterLine = "$(@($SettingsDump.Text -split "`n" | Where-Object { $_ -match 'Settings page list width' }) | Select-Object -First 1)".Trim()
+    Check 'B' ([bool]$SplitterLine) 'Settings: the page list divider is a named splitter' $SplitterLine
     Check 'B' ($null -ne $Button) "Tab reaches 'Test notification announcement'" $(if ($Button) { "NVDA: $((@($Button.speech) | Select-Object -First 4) -join ' | ')" })
     if ($Button -and $script:NvdaProcess) {
         Check 'B' (@($Button.speech | Where-Object { $_ -match 'test notification announcement.*button|button.*test notification announcement' }).Count -gt 0) "the button is spoken with its name and role ('... button')" ((@($Button.speech) | Select-Object -First 4) -join ' | ')
