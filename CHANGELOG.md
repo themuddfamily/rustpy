@@ -18,6 +18,9 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   x86_64 and aarch64. They are built on Ubuntu 24.04, so they need glibc 2.39 or newer, and
   they use the unixODBC runtime of the system (`libodbc2` on Debian and Ubuntu, `unixODBC`
   on Fedora), which the `.deb` and the `.rpm` install as a dependency.
+- **macOS:** a universal disk image for Apple silicon and Intel can be published with a
+  release. It needs nothing from Homebrew: OpenSSL and unixODBC are inside the application.
+  It is not notarised, so macOS asks for confirmation the first time it is opened.
 
 ### Changed
 
@@ -46,6 +49,9 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 - **Project (Windows):** saving settings could, in the instant the settings file was being
   replaced, be mistaken for a change outside the configuration directory, which rescanned
   the project and could queue the settings files for upload to deployment servers.
+- **Accessibility:** screen readers now announce the Settings search, Go to Line, Search
+  Everywhere, search scope and terminal command fields and the navigation bar by name; they
+  were announced as an unnamed edit field.
 - **Security:** updated `serde_json` to 1.0.157, which fixes three advisories in its JSON
   parsing (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659), and replaced the
   yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17 releases.

@@ -11,8 +11,8 @@ detail lives in [roadmap.md](roadmap.md); user-facing issues are listed in
   release. [RustPy v1.0.0](https://github.com/themuddfamily/rustpy/releases/tag/v1.0.0)
   is published with Windows x64 and ARM64 setup, MSI and portable packages plus checksums.
 - Roadmap: 291 feature items, 288 done (`[x]`), 3 partial (`[~]`), none untouched.
-  Remaining work covers Windows GUI acceptance, a distributable macOS build, NVDA
-  and recorded corpus/oracle/fuzz runs.
+  Remaining work covers macOS signing, the AppImage, a Windows GUI and NVDA run on a real PC,
+  the accessibility defects NVDA found, and recorded corpus/oracle/fuzz runs.
 - Linux is the primary development platform and the best-tested one. Windows 11 (x64) has been
   checked for interpreters, browsers and the web preview. Native x64 and ARM64 installer
   automation passed. macOS builds and automated tests pass on hosted Macs; the macOS items
@@ -34,8 +34,8 @@ The published-release verification below records the current evidence and remain
 
 | Roadmap item | What is missing |
 |---|---|
-| §8 Cross-platform builds | Interactive Windows GUI acceptance; a distributable macOS disk image; licence evidence for the AppImage and the Flatpak |
-| §8 Accessibility | NVDA (Windows); Linux was checked with Orca |
+| §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run on a PC with a real GPU; licence evidence for the AppImage |
+| §8 Accessibility | Defects found with NVDA (menus exposed as buttons, exit question not a dialog, unnamed Settings splitter); a listening run on a Windows PC |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
 
 ## Published 1.0.0 verification
@@ -98,8 +98,8 @@ a WSL distribution, pinned Pyramid and web2py installs and a trusted test CA so 
 terminal-profile, framework and certificate checks run against the real thing.
 `.github/workflows/release.yml` is dispatched by hand: its default builds and tests native
 Windows x64 and ARM64 packages and the Linux x86_64 and aarch64 packages (`linux`, which can
-be switched off). The Snap (`sandbox_packages`), the macOS disk image (`macos`) and
-publication are opt-in inputs. The Microsoft Store (MSIX)
+be switched off). The Snap and the Flatpak (`sandbox_packages`), the macOS disk image
+(`macos`) and publication are opt-in inputs. The Microsoft Store (MSIX)
 steps stay disabled until the package identity is real.
 
 A dry run of the release workflow on 2026-12-12
@@ -115,18 +115,45 @@ from a package. No Linux package or Snap has been published yet: the next releas
 includes the Linux packages unless it is dispatched with `linux=false`. The Snap is a workflow artifact
 (a Snap Store release needs a store account and the classic-confinement review).
 
+Dry runs on 2026-12-13 added three more packages, all started from the command line only:
+
+- [macOS](https://github.com/themuddfamily/rustpy/actions/runs/49104220563): a universal disk
+  image built on Apple silicon and Intel runners. It carries OpenSSL 3.5.10 and unixODBC 2.3.14
+  built from pinned upstream sources, with linkage and licence evidence from
+  `scripts/prepare-macos-native-evidence.py`. `scripts/test-macos-package.sh` checked on both
+  architectures that the image mounts, the signature verifies, every Mach-O file holds both
+  architectures, nothing refers to Homebrew, and `--version` and `--help` run with Homebrew's
+  OpenSSL and unixODBC moved aside. A release dispatched with `macos=true` includes it.
+- [Flatpak](https://github.com/themuddfamily/rustpy/actions/runs/49098176656): the executable
+  linked on the Ubuntu runner with Ubuntu's unixODBC and libltdl, on the GNOME 49 runtime, for
+  both architectures; installed, started, compared with its licence evidence and uninstalled.
+  It is a workflow artifact, not a release asset.
+- [Windows GUI and NVDA](https://github.com/themuddfamily/rustpy/actions/runs/49102475647):
+  `qa/windows/run-nvda-acceptance.ps1` passed on the x64 runner (57 checks, 3 warnings) with
+  NVDA 2026.3.2 and software OpenGL. Its experimental ARM64 job, which runs the x64 build
+  under emulation, fails. `.github/workflows/windows-acceptance.yml` dispatches it; the owner
+  can run `qa/windows/run-nvda-acceptance.bat` on a PC and send back the zip it writes.
+
 ## Known open issues and limitations
 
-- **macOS**: no installer is published and nothing is signed or notarised yet. The release
-  workflow's `macos` job fails: the executable links OpenSSL and unixODBC from the build
-  machine's Homebrew (so it would start only where they are installed), Homebrew has no
-  x86_64 copies for the universal build on Apple Silicon, and there is no linkage evidence
-  producer for Mach-O. See the macOS section of [packaging/README.md](packaging/README.md).
-- **AppImage and Flatpak**: neither can pass the licence gate yet. The AppImage embeds the
-  AppImage runtime, which needs reviewed source and licence evidence; the Flatpak links
-  against the GNOME SDK's toolchain, for which there is no evidence producer.
-- **Windows on Arm**: native CLI and installer checks passed on a hosted ARM64 runner;
-  interactive GUI acceptance remains outstanding.
+- **macOS**: the disk image is signed ad hoc, not with a Developer ID, and is not notarised,
+  so Gatekeeper asks on first launch. It declares macOS 11 as its minimum but was tested on
+  macOS 15 only; its GUI, a quarantined download and ODBC driver connections through the
+  carried unixODBC are unchecked. The executables are shipped unstripped (about 155 MB per
+  architecture) because the evidence binds them exactly as linked. No disk image has been
+  published yet. See the macOS section of [packaging/README.md](packaging/README.md).
+- **AppImage**: it cannot pass the licence gate yet: it embeds the AppImage runtime, which
+  needs reviewed source and licence evidence.
+- **Flatpak**: not published. GNOME 49 may have reached its end of life; Flathub would need a
+  build from source, which this bundle is not.
+- **Windows GUI**: RustPy does not start on Windows without an OpenGL 2 driver (some virtual
+  machines, remote desktop sessions and basic display adapters): no window appears, and the
+  software-rendering retry has no effect on Windows. GUI acceptance has run only with
+  software OpenGL on a hosted x64 runner; a PC with a real GPU and native ARM64 are
+  outstanding.
+- **Screen readers (Windows)**: menus are exposed as buttons and Down does not move into an
+  open menu; the exit question is plain text, so only its button is read; a focusable
+  splitter in Settings has no name.
 - **Snap**: built and install-tested on hosted runners (x86_64 and aarch64, command line
   only); not published to the Snap Store.
 - **Microsoft Store**: the MSIX package is sideload-tested; a Store submission needs a Partner
