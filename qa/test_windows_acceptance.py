@@ -86,7 +86,7 @@ class WindowsAcceptanceScriptTests(unittest.TestCase):
                      'File menu: Down moves into the open menu'):
             self.assertIn(f"Check 'B' ", menu[menu.index(name) - 80:menu.index(name)], name)
         self.assertNotIn("'warn'", menu)
-        for role in (r'\[MenuBar\]', r'\[Menu\] ', r'\[MenuItem\] ', 'expand=Expanded'):
+        for role in (r'\[MenuBar\]', r'\[Menu\] ', r'\[MenuItem\] '):
             self.assertIn(role, menu)
 
     def test_result_bundle_and_exit_codes(self):

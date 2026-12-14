@@ -1053,10 +1053,12 @@ try {
     # Menu bar.
     Stop-At -Label 'Alt+F opens the File menu (menu spoken)' -Keys @('alt+f') -Expect @('file') -Settle 1.5 -Shot 'b-03-file-menu' | Out-Null
     $Menu = Dump-Uia 'b-file-menu' (Ide-Pids $Proc.Id)
-    # RustPy's own menu bar (not the window's 'System Menu Bar'), the title expanded with a menu
+    # RustPy's own menu bar (not the window's 'System Menu Bar'), the title a menu item with a menu
     # named after it, and items named by their label only (the shortcut is a separate property).
+    # The title's expanded state and the items' shortcuts are in the AccessKit tree (and on AT-SPI),
+    # but accesskit_windows 0.32 has no UIA ExpandCollapse pattern or AcceleratorKey property.
     $FileNode = [regex]::Match($Menu.Text, "\[[A-Za-z]+\] 'File'[^\r\n]*").Value
-    $MenuRoles = ($Menu.Text -match "\[MenuBar\] '(?!System)") -and ($FileNode -match "^\[MenuItem\] 'File'.*expand=Expanded") -and
+    $MenuRoles = ($Menu.Text -match "\[MenuBar\] '(?!System)") -and ($FileNode -match "^\[MenuItem\] 'File'") -and
         ($Menu.Text -match "\[Menu\] 'File'") -and ($Menu.Text -match "\[MenuItem\] 'Open File") -and
         ($Menu.Text -match "\[MenuItem\] 'Exit'") -and ($Menu.Text -notmatch "\[MenuItem\] '[^'\r\n]*(Ctrl\+|Alt\+|Shift\+)")
     Check 'B' $MenuRoles 'the menu bar and the open File menu are exposed as menu bar / menu / menu items' "title: $FileNode"
