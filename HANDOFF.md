@@ -11,7 +11,7 @@ detail lives in [roadmap.md](roadmap.md); user-facing issues are listed in
   release. [RustPy v1.0.0](https://github.com/themuddfamily/rustpy/releases/tag/v1.0.0)
   is published with Windows x64 and ARM64 setup, MSI and portable packages plus checksums.
 - Roadmap: 291 feature items, 288 done (`[x]`), 3 partial (`[~]`), none untouched.
-  Remaining work covers macOS signing, the AppImage, a Windows GUI and NVDA run on a real PC,
+  Remaining work covers macOS signing, a Windows GUI and NVDA run on a real PC,
   the accessibility defects NVDA found, and recorded corpus/oracle/fuzz runs.
 - Linux is the primary development platform and the best-tested one. Windows 11 (x64) has been
   checked for interpreters, browsers and the web preview. Native x64 and ARM64 installer
@@ -34,7 +34,7 @@ The published-release verification below records the current evidence and remain
 
 | Roadmap item | What is missing |
 |---|---|
-| §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run on a PC with a real GPU; licence evidence for the AppImage |
+| §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run on a PC with a real GPU |
 | §8 Accessibility | Defects found with NVDA (menus exposed as buttons, exit question not a dialog, unnamed Settings splitter); a listening run on a Windows PC |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
 
@@ -115,7 +115,7 @@ from a package. No Linux package or Snap has been published yet: the next releas
 includes the Linux packages unless it is dispatched with `linux=false`. The Snap is a workflow artifact
 (a Snap Store release needs a store account and the classic-confinement review).
 
-Dry runs on 2026-12-13 added three more packages, all started from the command line only:
+Dry runs on 2026-12-13 and 2026-12-14 added four more checks, all started from the command line only:
 
 - [macOS](https://github.com/themuddfamily/rustpy/actions/runs/49104220563): a universal disk
   image built on Apple silicon and Intel runners. It carries OpenSSL 3.5.10 and unixODBC 2.3.14
@@ -124,6 +124,12 @@ Dry runs on 2026-12-13 added three more packages, all started from the command l
   architectures that the image mounts, the signature verifies, every Mach-O file holds both
   architectures, nothing refers to Homebrew, and `--version` and `--help` run with Homebrew's
   OpenSSL and unixODBC moved aside. A release dispatched with `macos=true` includes it.
+- [AppImage](https://github.com/themuddfamily/rustpy/actions/runs/49271245870) (2026-12-14):
+  its runtime is built from the pinned sources in `packaging/linux/appimage` with Ubuntu's
+  musl, and `scripts/prepare-appimage-runtime-evidence.py` supplies the runtime's evidence.
+  The acceptance script ran `--version` and `--help` without FUSE, extracted the image and
+  compared the runtime in front of it with the retained, evidence-covered file. It joins
+  the Linux packages of a release.
 - [Flatpak](https://github.com/themuddfamily/rustpy/actions/runs/49098176656): the executable
   linked on the Ubuntu runner with Ubuntu's unixODBC and libltdl, on the GNOME 49 runtime, for
   both architectures; installed, started, compared with its licence evidence and uninstalled.
@@ -142,8 +148,9 @@ Dry runs on 2026-12-13 added three more packages, all started from the command l
   carried unixODBC are unchecked. The executables are shipped unstripped (about 155 MB per
   architecture) because the evidence binds them exactly as linked. No disk image has been
   published yet. See the macOS section of [packaging/README.md](packaging/README.md).
-- **AppImage**: it cannot pass the licence gate yet: it embeds the AppImage runtime, which
-  needs reviewed source and licence evidence.
+- **AppImage**: built and run from the command line without FUSE on Ubuntu 24.04 only. It
+  bundles no libraries, so it needs glibc 2.39 and the host's GTK, WebKitGTK and unixODBC;
+  its GUI, a FUSE-mounted start and other distributions are unchecked.
 - **Flatpak**: not published. GNOME 49 may have reached its end of life; Flathub would need a
   build from source, which this bundle is not.
 - **Windows GUI**: RustPy does not start on Windows without an OpenGL 2 driver (some virtual
