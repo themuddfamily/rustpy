@@ -1053,17 +1053,21 @@ try {
     # Menu bar.
     Stop-At -Label 'Alt+F opens the File menu (menu spoken)' -Keys @('alt+f') -Expect @('file') -Settle 1.5 -Shot 'b-03-file-menu' | Out-Null
     $Menu = Dump-Uia 'b-file-menu' (Ide-Pids $Proc.Id)
-    $MenuRoles = ($Menu.Text -match "\[MenuItem\] 'Open File") -and ($Menu.Text -match "\[(MenuBar|Menu)\] '(?!System)")
+    # RustPy's own menu bar (not the window's 'System Menu Bar'), the title a menu item with a menu
+    # named after it, and items named by their label only (the shortcut is a separate property).
+    # The title's expanded state and the items' shortcuts are in the AccessKit tree (and on AT-SPI),
+    # but accesskit_windows 0.32 has no UIA ExpandCollapse pattern or AcceleratorKey property.
     $FileNode = [regex]::Match($Menu.Text, "\[[A-Za-z]+\] 'File'[^\r\n]*").Value
-    if ($MenuRoles) { Add-Check 'B' 'the menu bar and the open File menu are exposed as menu bar / menu / menu items' 'pass' }
-    else { Add-Check 'B' 'the menu bar and the open File menu are exposed as menu bar / menu / menu items' 'warn' "UI Automation shows the menu title as $FileNode and the open menu's entries as buttons in an unnamed container; NVDA says 'File button'" }
-    $Item = Stop-At -Label 'File menu: Down moves to the first menu item' -Keys @('Down') -Settle 1 -Timeout 4 -Quiet
-    if ($Item) {
-        $InMenu = $Item.focus -and "$($Item.focus.name)" -match '^Open File'
-        $Said = (@($Item.speech) | Select-Object -First 3) -join ' | '
-        if ($InMenu) { Add-Check 'B' 'File menu: Down moves into the open menu' 'pass' "focus [$($Item.focus.role)] '$($Item.focus.name)'; NVDA: $Said" }
-        else { Add-Check 'B' 'File menu: Down moves into the open menu' 'warn' "focus went to [$($Item.focus.role)] '$($Item.focus.name)' instead; NVDA: $Said" }
-    }
+    $MenuRoles = ($Menu.Text -match "\[MenuBar\] '(?!System)") -and ($FileNode -match "^\[MenuItem\] 'File'") -and
+        ($Menu.Text -match "\[Menu\] 'File'") -and ($Menu.Text -match "\[MenuItem\] 'Open File") -and
+        ($Menu.Text -match "\[MenuItem\] 'Exit'") -and ($Menu.Text -notmatch "\[MenuItem\] '[^'\r\n]*(Ctrl\+|Alt\+|Shift\+)")
+    Check 'B' $MenuRoles 'the menu bar and the open File menu are exposed as menu bar / menu / menu items' "title: $FileNode"
+    $Item = Stop-At -Label 'File menu: Down moves to the first menu item' -Keys @('Down') -Focus @{ role = 'MenuItem'; name = '^Open File' } -Settle 1 -Timeout 6 -Quiet
+    $InMenu = $Item -and $Item.focus -and "$($Item.focus.role)" -eq 'MenuItem' -and "$($Item.focus.name)" -match '^Open File'
+    $Said = if ($Item) { (@($Item.speech) | Select-Object -First 3) -join ' | ' } else { '' }
+    $Where = if ($Item -and $Item.focus) { "[$($Item.focus.role)] '$($Item.focus.name)'" } else { 'none' }
+    if ($InMenu -and $script:NvdaProcess) { $InMenu = @($Item.speech | Where-Object { $_ -match 'open file' }).Count -gt 0 }
+    Check 'B' $InMenu 'File menu: Down moves into the open menu' "focus $Where; NVDA: $Said"
     Stop-At -Label 'Escape closes the File menu' -Keys @('Escape', 'sleep:0.3', 'Escape') -Focus @{ name = 'source editor' } -Quiet | Out-Null
 
     # Find Action.

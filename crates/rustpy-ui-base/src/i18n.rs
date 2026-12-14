@@ -166,6 +166,10 @@ impl<'u> LocalizedUi<'u> {
             other => other,
         })
     }
+    /// [`egui::Ui::separator`]; in a menu, a separator for screen readers too.
+    pub fn separator(&mut self) -> egui::Response {
+        crate::a11y::menu_separator(self.0)
+    }
     /// [`egui::Ui::checkbox`] with a translated label.
     pub fn checkbox<'a>(
         &mut self,
