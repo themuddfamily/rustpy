@@ -148,6 +148,23 @@ fn with_dialog_title<'a>(window: egui::Window<'a>, ctx: &egui::Context) -> egui:
     window.title_frame(crate::theme::spacing::title_frame(&ctx.global_style()))
 }
 
+/// The content `Ui` (`id`: its `unique_id`) of a modal question drawn with
+/// `egui::Modal`, which egui leaves as a plain container under the main
+/// window: a modal dialog named `title` and described by `message`. Call it
+/// before the content is added, so the content becomes the dialog's children.
+/// Used by `theme::spacing::modal`.
+pub fn modal_dialog(ctx: &egui::Context, id: egui::Id, title: &str, message: Option<&str>) {
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_role(Role::Dialog);
+        node.set_label(title);
+        node.set_modal();
+        match message {
+            Some(message) => node.set_description(message),
+            None => node.clear_description(),
+        }
+    });
+}
+
 /// A button drawn with the painter (the × that closes a tab).
 pub fn button(resp: &egui::Response, label: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));

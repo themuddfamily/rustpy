@@ -527,24 +527,20 @@ impl RunPanel {
         if let Some(confirm) = self.confirm {
             let mut answer = None;
             let ctx = ui.ctx().clone();
-            crate::theme::spacing::modal(&ctx, egui::Id::new("run-console-confirm")).show(
-                &ctx,
-                |ui| {
-                    crate::theme::spacing::dialog_title(
-                        ui,
-                        match confirm {
-                            Confirmation::Rerun(_) => "Confirm rerun",
-                            Confirmation::Terminate(_) => "Terminate?",
-                        },
-                    );
-                    ui.label(match confirm {
-                        Confirmation::Rerun(_) => {
-                            "Stop this running process and rerun its configuration?"
-                        }
-                        Confirmation::Terminate(_) => {
-                            "The process has already received an interrupt. Force termination?"
-                        }
-                    });
+            let (title, message) = match confirm {
+                Confirmation::Rerun(_) => (
+                    "Confirm rerun",
+                    "Stop this running process and rerun its configuration?",
+                ),
+                Confirmation::Terminate(_) => (
+                    "Terminate?",
+                    "The process has already received an interrupt. Force termination?",
+                ),
+            };
+            crate::theme::spacing::modal(&ctx, egui::Id::new("run-console-confirm"), title)
+                .message(message)
+                .show(&ctx, |ui| {
+                    ui.label(message);
                     crate::theme::spacing::dialog_buttons(ui, |ui| {
                         if ui
                             .button(match confirm {
@@ -559,8 +555,7 @@ impl RunPanel {
                             answer = Some(false);
                         }
                     });
-                },
-            );
+                });
             if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 answer = Some(false);
             }

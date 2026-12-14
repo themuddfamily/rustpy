@@ -91,9 +91,57 @@ pub fn title_frame(style: &Style) -> Frame {
     ))
 }
 
-/// A modal question with the dialog frame (instead of the popup frame).
-pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-    egui::Modal::new(id).frame(dialog_frame(&ctx.global_style()))
+/// A modal question titled `title`, with the dialog frame (instead of the
+/// popup frame). [`ModalDialog::show`] draws the title and exposes the question
+/// to screen readers as a modal dialog.
+pub fn modal(ctx: &egui::Context, id: egui::Id, title: impl Into<String>) -> ModalDialog {
+    ModalDialog {
+        modal: egui::Modal::new(id).frame(dialog_frame(&ctx.global_style())),
+        title: title.into(),
+        message: None,
+    }
+}
+
+/// A modal question being built (see [`modal`]).
+#[must_use = "show the modal question with `show`"]
+pub struct ModalDialog {
+    modal: egui::Modal,
+    title: String,
+    message: Option<String>,
+}
+
+impl ModalDialog {
+    /// The question's message as one sentence for screen readers (its
+    /// accessible description), read with the title when the dialog takes the
+    /// keyboard focus: the labels drawn in it are not, as egui's labels never
+    /// get the focus.
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        let message = message.into();
+        self.message = (!message.trim().is_empty()).then_some(message);
+        self
+    }
+
+    /// Shows the question: its title (see [`dialog_title`]), then `content`.
+    /// Its node is a modal dialog named by the title and described by the
+    /// message, holding the content, so a screen reader announces
+    /// "Exit RustPy dialog, A process is still running: … Terminate and exit?"
+    /// before the focused button instead of only the button.
+    pub fn show<T>(
+        self,
+        ctx: &egui::Context,
+        content: impl FnOnce(&mut Ui) -> T,
+    ) -> egui::ModalResponse<T> {
+        let Self {
+            modal,
+            title,
+            message,
+        } = self;
+        modal.show(ctx, |ui| {
+            crate::a11y::modal_dialog(ui.ctx(), ui.unique_id(), &title, message.as_deref());
+            dialog_title(ui, title.as_str());
+            content(ui)
+        })
+    }
 }
 
 /// Adds vertical space so the visible gap to the previous widget is `points`

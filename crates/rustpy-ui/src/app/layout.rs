@@ -99,6 +99,21 @@ pub(super) struct ExitPrompt {
     pub cancel_id: Option<egui::Id>,
 }
 
+impl ExitPrompt {
+    /// The line above the list of running processes (empty without one) and
+    /// the question.
+    fn text(&self) -> (String, &'static str) {
+        match (self.processes.is_empty(), self.process_count) {
+            (true, _) => (String::new(), "Are you sure you want to exit RustPy?"),
+            (false, 1) => ("A process is still running:".into(), "Terminate and exit?"),
+            (false, n) => (
+                format!("{n} processes are still running:"),
+                "Terminate and exit?",
+            ),
+        }
+    }
+}
+
 pub(super) struct LayoutState {
     pub tools: super::tool_windows::State,
     /// The left tool window (Project, Structure or Bookmarks) is shown.
@@ -1245,25 +1260,27 @@ impl IdeApp {
         };
         let theme = self.theme.clone();
         let mut decision: Option<bool> = None;
-        spacing::modal(ctx, egui::Id::new("exit_prompt")).show(ctx, |ui| {
+        let (intro, question) = prompt.text();
+        let message = if prompt.processes.is_empty() {
+            question.to_string()
+        } else {
+            format!("{intro} {}. {question}", prompt.processes.join(", "))
+        };
+        let modal =
+            spacing::modal(ctx, egui::Id::new("exit_prompt"), "Exit RustPy").message(message);
+        modal.show(ctx, |ui| {
             ui.set_min_width(320.0);
-            spacing::dialog_title(ui, "Exit RustPy");
             let mut focusable = Vec::new();
             if prompt.processes.is_empty() {
-                ui.label("Are you sure you want to exit RustPy?");
+                ui.label(question);
                 focusable.push(ui.checkbox(&mut prompt.dont_ask, "Do not ask again"));
             } else {
-                let n = prompt.process_count;
-                ui.label(if n == 1 {
-                    "A process is still running:".to_string()
-                } else {
-                    format!("{n} processes are still running:")
-                });
+                ui.label(intro);
                 for p in &prompt.processes {
                     spacing::bullet(ui, egui::RichText::new(p).color(theme.text));
                 }
                 spacing::paragraph_gap(ui);
-                ui.label("Terminate and exit?");
+                ui.label(question);
             }
             spacing::dialog_buttons(ui, |ui| {
                 let label = if prompt.processes.is_empty() {

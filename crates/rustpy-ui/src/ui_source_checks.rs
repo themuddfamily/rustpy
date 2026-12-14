@@ -320,7 +320,7 @@ fn dialog_spacing_lint_finds_custom_frames_and_plain_modals() {
          {w}(\"b\").show_modal(ctx, |ui| {{ egui::Frame::NONE.show(ui, |ui| {{}}); }});\n    \
          {m}(id).show(ctx, |ui| {{}});\n    \
          // {m}(id)\n    \
-         spacing::modal(ctx, id).show(ctx, |ui| {{}});\n}}\n"
+         spacing::modal(ctx, id, \"t\").show(ctx, |ui| {{}});\n}}\n"
     );
     assert_eq!(unspaced_dialog_lines(&src), vec![2, 4]);
 }

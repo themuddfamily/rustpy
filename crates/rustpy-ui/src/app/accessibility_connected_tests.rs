@@ -321,3 +321,78 @@ fn navigation_bar_keyboard_owner_has_an_accessible_name() {
     }
     assert!(named, "the navigation bar's keyboard owner has no name");
 }
+
+/// The nodes below `id` (itself excluded) in an AccessKit update.
+fn descendants(
+    update: &egui::accesskit::TreeUpdate,
+    id: egui::accesskit::NodeId,
+) -> Vec<(egui::accesskit::NodeId, &egui::accesskit::Node)> {
+    let node = |id| update.nodes.iter().find(|(n, _)| *n == id);
+    let mut found = Vec::new();
+    let mut stack: Vec<_> = node(id).map_or_else(Vec::new, |(_, n)| n.children().to_vec());
+    while let Some(child) = stack.pop() {
+        if let Some((child, n)) = node(child) {
+            stack.extend(n.children().iter().copied());
+            found.push((*child, n));
+        }
+    }
+    found
+}
+
+/// NVDA said only "Terminate and Exit button" for the exit question: its title and
+/// message were plain text under the main window. The question is a modal dialog
+/// named by its title, described by its message and holding the focused button.
+#[test]
+fn exit_question_is_a_modal_dialog_described_by_its_message() {
+    let (_root, mut app, ctx) = fixture();
+    app.layout.exit_prompt = Some(layout::ExitPrompt {
+        processes: vec!["Terminal session".into()],
+        process_count: 1,
+        dont_ask: false,
+        cancel_id: None,
+    });
+    let mut update = None;
+    for step in 0..3 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.1 + step as f64 * 0.02),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| app.draw_exit_prompt(ui.ctx()),
+        );
+        update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+    }
+    let update = update.expect("enabled AccessKit");
+    let dialogs: Vec<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Dialog)
+        .collect();
+    let [(dialog_id, dialog)] = dialogs[..] else {
+        panic!("one dialog node expected, found {dialogs:?}");
+    };
+    assert_eq!(dialog.label(), Some("Exit RustPy"));
+    assert_eq!(
+        dialog.description(),
+        Some("A process is still running: Terminal session. Terminate and exit?")
+    );
+    assert!(dialog.is_modal());
+    let inside = descendants(&update, *dialog_id);
+    for button in ["Terminate and Exit", "Cancel"] {
+        assert!(
+            inside.iter().any(
+                |(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some(button)
+            ),
+            "the {button} button is not inside the dialog"
+        );
+    }
+    assert!(
+        inside
+            .iter()
+            .any(|(id, n)| *id == update.focus && n.label() == Some("Terminate and Exit")),
+        "the default button inside the dialog has the keyboard focus"
+    );
+}
