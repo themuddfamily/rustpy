@@ -669,6 +669,9 @@ function Log-Facts([string]$Text, [string]$Part) {
     # RustPy's own line naming what draws the window ("renderer: OpenGL ..." or "renderer: Direct3D 12 ...").
     $M = [regex]::Match($Text, '\] renderer: ([^\r\n]*)')
     if ($M.Success) { $Facts.renderer = $M.Groups[1].Value.Trim() }
+    # Windows' start-up check: "OpenGL 2.0 is not available: the graphics driver offers OpenGL 1.1.0 (GDI Generic); ..."
+    $M = [regex]::Match($Text, 'OpenGL 2\.0 is not available: ([^\r\n;]*)')
+    if ($M.Success) { $Facts.opengl_check = $M.Groups[1].Value.Trim() }
     # The fallback: a restart after a failed OpenGL start, or on Windows the start-up check.
     $Facts.software_rendering_retry = [bool]([regex]::IsMatch($Text, 'restarting with (software rendering|Direct3D 12)|; drawing with Direct3D 12'))
     $Facts.no_opengl2 = [bool]([regex]::IsMatch($Text, 'requires opengl 2\.0|OpenGL 2\.0 is not available'))
@@ -988,15 +991,16 @@ try {
     $Results.part_a_log = $FactsA
     Check 'A' (-not @($FactsA.panics).Count) 'no panic in the RustPy log' (@($FactsA.panics) -join ' | ')
     if ("$($FactsA.gl_renderer)" -match 'softpipe' -or "$($FactsA.renderer)" -match 'CPU, software') { $script:StepTimeout = 30; $script:TabTimeout = 6; Say "Slow software renderer: step timeouts raised." }
-    Say "OpenGL: $($FactsA.gl_version) $($FactsA.gl_renderer) ($($FactsA.gl_vendor))$(if ($FactsA.software_rendering_retry) { '; OpenGL could not draw and RustPy switched to its fallback renderer' })"
-    Say "Renderer: $($FactsA.renderer)"
+    if ($FactsA.opengl_check) { Say "OpenGL check: $($FactsA.opengl_check)" }
+    elseif ($FactsA.gl_version) { Say "OpenGL: $($FactsA.gl_version) $($FactsA.gl_renderer) ($($FactsA.gl_vendor))" }
+    Say "Renderer: $($FactsA.renderer)$(if ($FactsA.software_rendering_retry) { '; OpenGL could not draw and RustPy switched to its fallback renderer' })"
     Check 'A' ([bool]$FactsA.renderer) 'the RustPy log names the renderer that draws the window' "$($FactsA.renderer)"
     if ($NoOpenGl2) {
         Check 'A' ($FactsA.no_opengl2 -and $FactsA.software_rendering_retry) 'without an OpenGL 2.0 driver RustPy notices it and switches to its fallback renderer' "OpenGL 2.0 missing: $($FactsA.no_opengl2); switch logged: $($FactsA.software_rendering_retry)"
         Check 'A' ("$($FactsA.renderer)" -like 'Direct3D 12*') 'without an OpenGL 2.0 driver RustPy draws with Direct3D 12' "$($FactsA.renderer)"
     }
     if ($FactsA.no_opengl2) {
-        Say "NOTE: this machine offers no OpenGL 2.0 driver ($($FactsA.gl_renderer) $($FactsA.gl_version)); RustPy drew with $(if ($FactsA.renderer) { $FactsA.renderer } else { 'no renderer' }) instead."
+        Say "NOTE: this machine offers no OpenGL 2.0 driver ($(if ($FactsA.opengl_check) { $FactsA.opengl_check } else { "$($FactsA.gl_renderer) $($FactsA.gl_version)" })); RustPy drew with $(if ($FactsA.renderer) { $FactsA.renderer } else { 'no renderer' }) instead."
         Say "      A graphics driver with OpenGL 2.0 draws faster (a virtual machine or a remote desktop session may not have one)."
     }
     if (Test-Path -LiteralPath $Trace) {
