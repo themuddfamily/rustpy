@@ -396,3 +396,152 @@ fn exit_question_is_a_modal_dialog_described_by_its_message() {
         "the default button inside the dialog has the keyboard focus"
     );
 }
+
+/// Progress indicators in an AccessKit update.
+fn progress_nodes(update: &egui::accesskit::TreeUpdate) -> Vec<&egui::accesskit::Node> {
+    update
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| n.role() == egui::accesskit::Role::ProgressIndicator)
+        .collect()
+}
+fn assert_progress_named(update: &egui::accesskit::TreeUpdate) {
+    for node in progress_nodes(update) {
+        assert!(
+            node.label().is_some_and(|l| !l.trim().is_empty()),
+            "an unnamed progress indicator: {node:?}"
+        );
+        assert!(
+            !node.supports_action(egui::accesskit::Action::Focus),
+            "a progress indicator is a Tab stop: {node:?}"
+        );
+    }
+}
+fn status_bar_frame(
+    app: &mut IdeApp,
+    ctx: &egui::Context,
+    time: f64,
+) -> egui::accesskit::TreeUpdate {
+    let output = ctx.run_ui(
+        egui::RawInput {
+            time: Some(time),
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(2560.0, 1440.0))),
+            ..Default::default()
+        },
+        |ui| {
+            egui::Panel::bottom("status_bar").show(ui, |ui| app.status_bar(ui));
+        },
+    );
+    let update = output.platform_output.accesskit_update.clone().unwrap();
+    output.drop_without_applying_deltas();
+    update
+}
+
+/// NVDA on Windows found the status bar's indexing progress bar focusable and
+/// unnamed while the project was indexed at start-up.
+#[test]
+fn status_bar_indexing_progress_is_named_with_a_value_and_no_tab_stop() {
+    let (root, mut app, ctx) = fixture();
+    app.symbol_indexes
+        .show_test_project_job(root.path().to_path_buf(), 3, 12);
+    let text = app
+        .symbol_indexes
+        .status()
+        .expect("a running index job")
+        .text;
+    let mut update = status_bar_frame(&mut app, &ctx, 0.1);
+    for step in 1..3 {
+        update = status_bar_frame(&mut app, &ctx, 0.1 + step as f64 * 0.02);
+    }
+    let bar = progress_nodes(&update)
+        .into_iter()
+        .find(|n| n.label() == Some(text.as_str()))
+        .unwrap_or_else(|| panic!("no progress indicator named {text:?}"));
+    assert_eq!(bar.numeric_value(), Some(25.0));
+    assert_eq!(bar.min_numeric_value(), Some(0.0));
+    assert_eq!(bar.max_numeric_value(), Some(100.0));
+    assert_eq!(bar.value(), Some("25%"));
+    // The click to Settings › Tools › Shared Indexes is a named button around it.
+    let button = update
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == egui::accesskit::Role::Button && n.label() == Some(text.as_str())
+        })
+        .expect("a button opening the Shared Indexes settings");
+    assert!(button.1.supports_action(egui::accesskit::Action::Focus));
+    assert_progress_named(&update);
+}
+
+#[test]
+fn background_task_progress_is_named_after_the_task_with_its_value() {
+    let (_root, app, ctx) = fixture();
+    let manager = rustpy_core::tasks::TaskManager::new();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let _task = manager.spawn("Resolving π imports", move |progress| {
+        progress.set_fraction(0.4);
+        let _ = wait.recv();
+        Ok(())
+    });
+    let start = std::time::Instant::now();
+    while !manager
+        .running()
+        .first()
+        .is_some_and(|t| t.fraction == Some(0.4) && t.elapsed >= crate::progress_ui::SHOW_AFTER)
+    {
+        assert!(start.elapsed().as_secs() < 30, "the task did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut popup = true;
+    let mut update = None;
+    for step in 0..3 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.1 + step as f64 * 0.02),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::bottom("status_bar").show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        crate::progress_ui::status_widget(ui, &app.theme, &manager);
+                        crate::a11y::spinner(ui);
+                        crate::a11y::spinner_named(ui, 12.0, "Checking interpreter");
+                    });
+                });
+                crate::progress_ui::tasks_popup(ui.ctx(), &app.theme, &manager, &mut popup);
+            },
+        );
+        update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+    }
+    let update = update.unwrap();
+    let named: Vec<_> = progress_nodes(&update)
+        .into_iter()
+        .filter(|n| n.label() == Some("Resolving π imports"))
+        .collect();
+    assert_eq!(named.len(), 2, "status bar and popup bars: {named:?}");
+    for bar in named {
+        assert_eq!(bar.numeric_value(), Some(40.0));
+        assert_eq!(bar.max_numeric_value(), Some(100.0));
+    }
+    let labels: Vec<_> = progress_nodes(&update)
+        .iter()
+        .map(|n| n.label().unwrap_or_default().to_owned())
+        .collect();
+    assert!(labels.iter().any(|l| l == "Working"), "{labels:?}");
+    assert!(
+        labels.iter().any(|l| l == "Checking interpreter"),
+        "{labels:?}"
+    );
+    assert!(update.nodes.iter().any(|(_, n)| {
+        n.role() == egui::accesskit::Role::Button
+            && n.label() == Some("Resolving π imports")
+            && n.description() == Some("Show all background tasks")
+    }));
+    assert_progress_named(&update);
+    release.send(()).unwrap();
+}

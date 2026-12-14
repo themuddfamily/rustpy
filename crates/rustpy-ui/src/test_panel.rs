@@ -645,8 +645,9 @@ impl TestPanel {
         } else {
             theme.success
         };
-        let (rect, _) =
+        let (rect, bar) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+        crate::a11y::progress(&bar, "Test run progress", Some(frac));
         ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
         ui.painter().rect_filled(
             egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, 4.0)),

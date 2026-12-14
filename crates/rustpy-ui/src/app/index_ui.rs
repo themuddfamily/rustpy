@@ -546,27 +546,37 @@ impl IdeApp {
             "{} — symbol indexes; click for Settings › Tools › Shared Indexes",
             status.text
         );
-        let mut clicked = false;
-        if show_text {
-            clicked |= ui
-                .add(
-                    egui::Label::new(egui::RichText::new(&status.text).color(self.theme.text_dim))
-                        .sense(Sense::click()),
-                )
-                .on_hover_text(&hover)
-                .clicked();
+        if !show_text && !show_bar {
+            return;
         }
-        if show_bar {
-            let bar = egui::ProgressBar::new(status.fraction.unwrap_or(0.0))
-                .desired_width(STATUS_BAR_WIDTH)
-                .desired_height(6.0)
-                .animate(status.fraction.is_none());
-            clicked |= ui
-                .add(bar)
-                .interact(Sense::click())
-                .on_hover_text(&hover)
-                .clicked();
-        }
+        // One named button (Tab stop) holding the text and the bar: the bar
+        // alone, as it is when the status bar is short of room, was announced
+        // as an unnamed, focusable progress bar.
+        let theme = &self.theme;
+        let open = ui
+            .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                if show_text {
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(&status.text).color(theme.text_dim),
+                    ));
+                }
+                if show_bar {
+                    let bar = egui::ProgressBar::new(status.fraction.unwrap_or(0.0))
+                        .desired_width(STATUS_BAR_WIDTH)
+                        .desired_height(6.0)
+                        .animate(status.fraction.is_none());
+                    let bar = ui.add(bar);
+                    crate::a11y::progress(&bar, &status.text, status.fraction);
+                }
+            })
+            .response
+            .on_hover_text(&hover);
+        crate::progress_ui::status_button(
+            &open,
+            &status.text,
+            "Open Settings › Tools › Shared Indexes",
+        );
+        let clicked = open.clicked();
         if clicked {
             self.settings_ui.page = settings_ui::SettingsPage::SharedIndexes;
             self.dialog = Dialog::Settings;
@@ -818,7 +828,8 @@ fn index_section(
         if let Some((done, total)) = v.running {
             let what = if v.rebuilding { "Rebuilding" } else { "Refreshing" };
             let (text, fraction) = if total == 0 { (format!("{what}: listing files…"), 0.0) } else { (format!("{what}: {done}/{total} files"), done as f32 / total as f32) };
-            ui.add(egui::ProgressBar::new(fraction).desired_width(320.0).text(text).animate(total == 0));
+            let bar = ui.add(egui::ProgressBar::new(fraction).desired_width(320.0).text(&text).animate(total == 0));
+            crate::a11y::progress(&bar, &format!("{title}: {text}"), (total > 0).then_some(fraction));
         } else if let Some(s) = &v.stats {
             ui.label(dim(format!("Last refresh: {}", s.summary())));
         }
