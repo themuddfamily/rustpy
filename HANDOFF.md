@@ -11,8 +11,8 @@ detail lives in [roadmap.md](roadmap.md); user-facing issues are listed in
   release. [RustPy v1.0.0](https://github.com/themuddfamily/rustpy/releases/tag/v1.0.0)
   is published with Windows x64 and ARM64 setup, MSI and portable packages plus checksums.
 - Roadmap: 291 feature items, 288 done (`[x]`), 3 partial (`[~]`), none untouched.
-  Remaining work covers macOS signing, a Windows GUI and NVDA run on a real PC,
-  the accessibility defects NVDA found, and recorded corpus/oracle/fuzz runs.
+  Remaining work covers macOS signing, a Windows GUI and NVDA run of the current build on
+  a real PC, and recorded corpus/oracle/fuzz runs.
 - Linux is the primary development platform and the best-tested one. Windows 11 (x64) has been
   checked for interpreters, browsers and the web preview. Native x64 and ARM64 installer
   automation passed. macOS builds and automated tests pass on hosted Macs; the macOS items
@@ -35,7 +35,7 @@ The published-release verification below records the current evidence and remain
 | Roadmap item | What is missing |
 |---|---|
 | §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run on a PC with a real GPU |
-| §8 Accessibility | Defects found with NVDA (menus exposed as buttons, exit question not a dialog, unnamed Settings splitter); a listening run on a Windows PC |
+| §8 Accessibility | A listening run of the current build with NVDA on a Windows PC; the fixes for the defects NVDA found are checked on a hosted runner only |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
 
 ## Published 1.0.0 verification
@@ -149,7 +149,8 @@ exit button. One failure was the unnamed text fields of 1.0.1, which are fixed o
 the other was the startup check, which expected the wording NVDA uses when the script brings
 the window forward, while here RustPy took the focus itself and NVDA read the title and the
 caret line: the check now accepts both. The run also showed an unnamed focusable progress bar
-in the status bar. A run of the current build on that PC is outstanding.
+in the status bar. The defects of that run and of the hosted runs are fixed on `main` (see
+below); a run of the current build on that PC is outstanding.
 
 ## Known open issues and limitations
 
@@ -169,9 +170,15 @@ in the status bar. A run of the current build on that PC is outstanding.
   software-rendering retry has no effect on Windows. GUI acceptance has run only with
   software OpenGL on a hosted x64 runner; a PC with a real GPU and native ARM64 are
   outstanding.
-- **Screen readers (Windows)**: menus are exposed as buttons and Down does not move into an
-  open menu; the exit question is plain text, so only its button is read; a focusable
-  splitter in Settings and the status bar's progress bar have no name.
+- **Screen readers (Windows)**: the defects NVDA found are fixed and checked on a hosted
+  runner: the menu bar is a menu bar whose menus Down enters, questions such as Exit RustPy
+  are dialogs read with their message, resize handles are named splitters moved with the
+  arrow keys, and progress bars are named and report a percentage. Still open: the Windows
+  adapter of AccessKit does not report a menu's expanded state or an item's shortcut;
+  context menus and popup menus outside the menu bar are still exposed as buttons; no
+  progress bar was on screen in a hosted run, so NVDA has not been observed reading one;
+  some Settings pages other than Accessibility still have unnamed sliders and fields; the
+  new accessible names are in English only.
 - **Snap**: built and install-tested on hosted runners (x86_64 and aarch64, command line
   only); not published to the Snap Store.
 - **Microsoft Store**: the MSIX package is sideload-tested; a Store submission needs a Partner
