@@ -165,11 +165,16 @@ below); a run of the current build on that PC is outstanding.
   its GUI, a FUSE-mounted start and other distributions are unchecked.
 - **Flatpak**: not published. GNOME 49 may have reached its end of life; Flathub would need a
   build from source, which this bundle is not.
-- **Windows GUI**: RustPy does not start on Windows without an OpenGL 2 driver (some virtual
-  machines, remote desktop sessions and basic display adapters): no window appears, and the
-  software-rendering retry has no effect on Windows. GUI acceptance has run only with
-  software OpenGL on a hosted x64 runner; a PC with a real GPU and native ARM64 are
-  outstanding.
+- **Windows GUI**: without an OpenGL 2 driver RustPy draws with Direct3D 12 (WARP when
+  there is no GPU driver). This is checked on a hosted x64 runner without Mesa: the window
+  opens, the GUI tour passes and the log names the renderer. In that run four NVDA speech
+  checks fail that pass with software OpenGL on the same build (NVDA speaks late or misses a
+  focus change; the cause is not established). Unchecked: a real virtual machine or Remote
+  Desktop session, native ARM64, the error shown when Direct3D 12 also fails, and the
+  restart after an OpenGL failure that follows a passing start-up check, during which the
+  first process waits without handling window messages. The diff and merge tools have no
+  Direct3D fallback. The owner's PC ran the 1.0.1 GUI tour on a real GPU; the current build
+  is outstanding there.
 - **Screen readers (Windows)**: the defects NVDA found are fixed and checked on a hosted
   runner: the menu bar is a menu bar whose menus Down enters, questions such as Exit RustPy
   are dialogs read with their message, resize handles are named splitters moved with the
