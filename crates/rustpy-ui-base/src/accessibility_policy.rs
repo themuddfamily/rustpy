@@ -81,21 +81,25 @@ pub fn focus_indicator(ctx: &egui::Context) {
         egui::StrokeKind::Outside,
     );
 }
-/// A reduced-motion progress indicator retains the same role and never steals focus.
+/// An indeterminate progress indicator named "Working"; a reduced-motion one
+/// retains the same role. It never steals focus.
 pub fn spinner(ui: &mut egui::Ui) -> egui::Response {
     let size = ui.spacing().interact_size.y;
     spinner_sized(ui, size)
 }
 pub fn spinner_sized(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    spinner_named(ui, size, "")
+}
+/// A spinner named after the work it shows (empty: "Working").
+pub fn spinner_named(ui: &mut egui::Ui, size: f32, label: &str) -> egui::Response {
     if !reduced_motion() {
-        return ui.add(egui::Spinner::new().size(size));
+        let response = ui.add(egui::Spinner::new().size(size));
+        crate::a11y::progress(&response, label, None);
+        return response;
     }
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
-    response.ctx.accesskit_node_builder(response.id, |node| {
-        node.set_label(crate::i18n::tr_static("Working"));
-        node.set_role(egui::accesskit::Role::ProgressIndicator);
-    });
+    crate::a11y::progress(&response, label, None);
     ui.painter().circle_stroke(
         rect.center(),
         (size * 0.3).max(2.0),

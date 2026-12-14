@@ -1084,12 +1084,10 @@ impl NotebookData {
                         let value = state["value"].as_f64().unwrap_or(0.0);
                         let min = state["min"].as_f64().unwrap_or(0.0);
                         let max = state["max"].as_f64().unwrap_or(100.0);
-                        ui.add(
-                            egui::ProgressBar::new(
-                                ((value - min) / (max - min).max(1.0)).clamp(0.0, 1.0) as f32,
-                            )
-                            .text(description),
-                        );
+                        let fraction =
+                            ((value - min) / (max - min).max(1.0)).clamp(0.0, 1.0) as f32;
+                        let bar = ui.add(egui::ProgressBar::new(fraction).text(description));
+                        crate::a11y::progress(&bar, description, Some(fraction));
                     }
                     "ButtonModel" => {
                         if ui.button(description).clicked() {

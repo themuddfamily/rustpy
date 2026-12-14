@@ -3,7 +3,7 @@
 //! describe by itself: rows and tabs drawn with the painter, and buttons that
 //! show only an icon.
 
-pub use crate::accessibility_policy::{reduced_motion, spinner, spinner_sized};
+pub use crate::accessibility_policy::{reduced_motion, spinner, spinner_named, spinner_sized};
 use egui::accesskit::Role;
 
 /// Accessible names for icon-only widgets.
@@ -146,6 +146,44 @@ impl DialogWindow for egui::Window<'_> {
 /// (`theme::spacing`) instead of using the content margin above and below it.
 fn with_dialog_title<'a>(window: egui::Window<'a>, ctx: &egui::Context) -> egui::Window<'a> {
     window.title_frame(crate::theme::spacing::title_frame(&ctx.global_style()))
+}
+
+/// Describes a progress indicator (an `egui::ProgressBar`, a spinner or a bar
+/// drawn with the painter): role ProgressIndicator, named after the task it
+/// shows, and its progress as a percentage through the numeric value, minimum
+/// and maximum (UI Automation RangeValue, AT-SPI Value). `None` is an
+/// indeterminate indicator: it has no value. Call after the widget was shown.
+///
+/// The indicator is not focusable (no Tab stop) unless its widget was built
+/// with a focusable sense; one that only reacts to the pointer should sense
+/// `Sense::CLICK`, and keyboard users get a named button beside it. It is not a
+/// live region: task start and end are announced by the notifications, not
+/// every percent.
+pub fn progress(resp: &egui::Response, label: &str, fraction: Option<f32>) {
+    let label = if label.trim().is_empty() {
+        crate::i18n::tr_static("Working")
+    } else {
+        label
+    };
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(Role::ProgressIndicator);
+        node.set_label(label);
+        match fraction.filter(|f| f.is_finite()) {
+            Some(fraction) => {
+                let percent = (f64::from(fraction.clamp(0.0, 1.0)) * 100.0).round();
+                node.set_numeric_value(percent);
+                node.set_min_numeric_value(0.0);
+                node.set_max_numeric_value(100.0);
+                node.set_value(format!("{percent}%"));
+            }
+            None => {
+                node.clear_numeric_value();
+                node.clear_min_numeric_value();
+                node.clear_max_numeric_value();
+                node.clear_value();
+            }
+        }
+    });
 }
 
 /// A button drawn with the painter (the × that closes a tab).

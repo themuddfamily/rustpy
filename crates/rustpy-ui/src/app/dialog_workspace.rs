@@ -154,7 +154,13 @@ impl IdeApp {
         if let Some(job) = &self.dialog_workspace.job {
             let (text, details, fraction) = job.progress();
             ui.label(format!("{} · {text} · {details}", job.title()));
-            crate::progress_ui::progress_bar(ui, fraction, ui.available_width(), &self.theme);
+            crate::progress_ui::progress_bar(
+                ui,
+                job.title(),
+                fraction,
+                ui.available_width(),
+                &self.theme,
+            );
             if ui.button("Cancel background operation").clicked() {
                 job.cancel();
             }

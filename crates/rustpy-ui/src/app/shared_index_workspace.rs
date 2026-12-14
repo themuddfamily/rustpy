@@ -41,13 +41,12 @@ impl IdeApp {
         });
         if let Some(job) = &self.shared_index_download.job {
             let (_, details, fraction) = job.progress();
-            ui.label(format!(
-                "Downloading from {}",
-                self.shared_index_download.host
-            ));
+            let downloading = format!("Downloading from {}", self.shared_index_download.host);
+            ui.label(&downloading);
             ui.label(details);
             if let Some(fraction) = fraction {
-                ui.add(egui::ProgressBar::new(fraction));
+                let bar = ui.add(egui::ProgressBar::new(fraction));
+                crate::a11y::progress(&bar, &downloading, Some(fraction));
             }
             cancel = ui
                 .add_enabled(!job.is_cancelled(), egui::Button::new("Cancel download"))

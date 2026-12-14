@@ -63,29 +63,21 @@ pub fn outcome_text(t: &TaskInfo) -> String {
     }
 }
 
-/// A thin progress bar; `None` animates an indeterminate one.
+/// A thin progress bar named `label` (the task it shows); `None` animates an
+/// indeterminate one. It senses only hover: a caller that reacts to a click
+/// adds `Sense::CLICK`, which is not a Tab stop.
 pub fn progress_bar(
     ui: &mut egui::Ui,
+    label: &str,
     fraction: Option<f32>,
     width: f32,
     theme: &UiTheme,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 12.0), Sense::hover());
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::ProgressIndicator,
-            true,
-            "Background task progress",
-        )
+        egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, label)
     });
-    resp.ctx.accesskit_node_builder(resp.id, |node| {
-        node.set_role(egui::accesskit::Role::ProgressIndicator);
-        if let Some(fraction) = fraction {
-            node.set_numeric_value(f64::from(fraction.clamp(0.0, 1.0)));
-            node.set_min_numeric_value(0.0);
-            node.set_max_numeric_value(1.0);
-        }
-    });
+    crate::a11y::progress(&resp, label, fraction);
     let bar = Rect::from_center_size(rect.center(), Vec2::new(width, 5.0));
     let painter = ui.painter();
     painter.rect_filled(
@@ -172,7 +164,15 @@ pub fn status_widget(ui: &mut egui::Ui, theme: &UiTheme, manager: &TaskManager) 
         }
         s
     };
-    if progress_bar(ui, top.fraction, 96.0, theme)
+    let name = if top.cancel_requested {
+        format!("{} (cancelling…)", top.title)
+    } else {
+        top.title.clone()
+    };
+    // The bar is a pointer shortcut to the popup; keyboard and screen reader
+    // users reach it through the title button beside it.
+    if progress_bar(ui, &name, top.fraction, 96.0, theme)
+        .interact(Sense::CLICK)
         .on_hover_text(tooltip(top))
         .clicked()
     {
@@ -183,27 +183,41 @@ pub fn status_widget(ui: &mut egui::Ui, theme: &UiTheme, manager: &TaskManager) 
     } else {
         ellipsize(&top.title, 40)
     };
-    if ui
+    let open = ui
         .add(egui::Label::new(RichText::new(title).color(theme.text)).sense(Sense::click()))
-        .on_hover_text("Show all background tasks")
-        .clicked()
-    {
+        .on_hover_text("Show all background tasks");
+    status_button(&open, &name, "Show all background tasks");
+    if open.clicked() {
         toggle = true;
     }
-    if shown.len() > 1
-        && ui
+    if shown.len() > 1 {
+        let running = format!("{} background tasks are running", shown.len());
+        let more = ui
             .add(
                 egui::Label::new(
                     RichText::new(format!("+{}", shown.len() - 1)).color(theme.accent),
                 )
                 .sense(Sense::click()),
             )
-            .on_hover_text(format!("{} background tasks are running", shown.len()))
-            .clicked()
-    {
-        toggle = true;
+            .on_hover_text(&running);
+        status_button(&more, &running, "Show all background tasks");
+        if more.clicked() {
+            toggle = true;
+        }
     }
     toggle
+}
+
+/// A clickable status bar label exposed as the button it is: named `label`,
+/// with what a click does as its description (egui exposes a clickable label
+/// as static text, its text as the value).
+pub fn status_button(resp: &egui::Response, label: &str, action: &str) {
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+        node.clear_value();
+        node.set_label(label);
+        node.set_description(action);
+    });
 }
 
 /// The Background Tasks popup (anchored above the status bar).
@@ -243,7 +257,7 @@ pub fn tasks_popup(ctx: &egui::Context, theme: &UiTheme, manager: &TaskManager, 
                     });
                 });
                 let width = ui.available_width();
-                progress_bar(ui, t.fraction, width, theme);
+                progress_bar(ui, &t.title, t.fraction, width, theme);
                 let detail = [t.text.as_str(), t.details.as_str()]
                     .iter()
                     .filter(|s| !s.is_empty())

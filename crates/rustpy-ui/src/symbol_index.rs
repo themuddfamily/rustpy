@@ -1096,6 +1096,25 @@ impl SymbolIndexes {
         None
     }
 
+    /// Shows a project rebuild of `root` with `done` of `total` files indexed,
+    /// for tests of the status bar; no worker runs.
+    #[cfg(test)]
+    pub(crate) fn show_test_project_job(&mut self, root: PathBuf, done: usize, total: usize) {
+        use std::sync::atomic::Ordering;
+        self.project.cancel();
+        let progress = Arc::new(Progress::default());
+        progress.total.store(total, Ordering::Relaxed);
+        progress.done.store(done, Ordering::Relaxed);
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        self.project.target = Some(root);
+        self.project.job = Some(Job {
+            progress,
+            rx,
+            started: Instant::now(),
+            rebuild: true,
+        });
+    }
+
     /// Last refresh results: `(library, project)`.
     pub fn last_stats(&self) -> (Option<&RefreshStats>, Option<&RefreshStats>) {
         (self.library.stats.as_ref(), self.project.stats.as_ref())
