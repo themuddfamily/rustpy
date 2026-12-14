@@ -49,6 +49,13 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 - **Project (Windows):** saving settings could, in the instant the settings file was being
   replaced, be mistaken for a change outside the configuration directory, which rescanned
   the project and could queue the settings files for upload to deployment servers.
+- **Accessibility:** the main menu bar is exposed to screen readers as a menu bar of menus
+  and menu items, named without their shortcut text. Down or Enter after Alt+F moves into
+  the open menu, the arrow keys move between items and menus, and Escape returns to the
+  menu title and then to the editor.
+- **Accessibility:** the Exit RustPy question and the other modal questions are exposed to
+  screen readers as dialogs named by their title and described by their message; only the
+  focused button was read before.
 - **Accessibility:** screen readers now announce the Settings search, Go to Line, Search
   Everywhere, search scope and terminal command fields and the navigation bar by name; they
   were announced as an unnamed edit field.
