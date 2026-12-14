@@ -178,6 +178,8 @@ mod manage_py_console;
 mod markdown_preview_connected_tests;
 mod markdown_ui;
 mod member_refactoring_ui;
+#[cfg(test)]
+mod menu_accessibility_tests;
 mod menu_customization;
 #[cfg(test)]
 mod menu_tests;
@@ -8011,13 +8013,15 @@ impl IdeApp {
         let km = self.keymap.clone();
         let item = |ui: &mut egui::Ui, pending: &mut Vec<Action>, a: Action| {
             let shortcut = km.shortcut_text(a);
-            let btn = egui::Button::new(a.text()).shortcut_text(shortcut);
-            if ui.add(btn).clicked() {
+            let text = a.text();
+            let response = ui.add(egui::Button::new(text).shortcut_text(shortcut.as_str()));
+            crate::a11y::menu_item(&response, text, &shortcut);
+            if response.clicked() {
                 pending.push(a);
                 ui.close();
             }
         };
-        egui::MenuBar::new().ui(ui, |ui| {
+        crate::a11y::MenuBar::new().ui(ui, |ui| {
             if crate::custom_menus::render(ui,"main.root",|ui,a|item(ui,&mut pending,a)){return;}
             // Translates menu_button/checkbox labels: the English literals below are the catalog keys.
             let ui = &mut crate::i18n::LocalizedUi::new(ui);
@@ -8149,7 +8153,10 @@ impl IdeApp {
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode, Action::ToggleZenMode, Action::ExitZenMode] {
                         // "Exit … Mode" while that mode is on.
-                        if ui.add(egui::Button::new(self.view_mode_menu_text(a)).shortcut_text(km.shortcut_text(a))).clicked() {
+                        let (text, shortcut) = (self.view_mode_menu_text(a), km.shortcut_text(a));
+                        let response = ui.add(egui::Button::new(text).shortcut_text(shortcut.as_str()));
+                        crate::a11y::menu_item(&response, text, &shortcut);
+                        if response.clicked() {
                             pending.push(a);
                             ui.close();
                         }
@@ -8226,7 +8233,7 @@ impl IdeApp {
             ui.menu_button("Run", |ui| {
                 if crate::custom_menus::render(ui,"main.run",|ui,a|item(ui,&mut pending,a)){return;}
                 if ui.add_enabled(!self.project_safe_mode(), egui::Button::new(crate::i18n::tr_static("Attach to Local Python Process…"))).clicked(){self.debug_panel.discover_python_processes(self.project.as_ref().and_then(|project|project.interpreter.as_ref()).map(|interpreter|interpreter.path.as_path()));self.bottom=Some(BottomTool::Debug);ui.close();}
-                if ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new(crate::i18n::tr_static("Force Run to Cursor")).shortcut_text("Ctrl+Alt+F9")).clicked(){self.debugger_force_run_to_cursor();ui.close();}
+                let force=ui.add_enabled(self.debug.as_ref().is_some_and(|session|session.is_stopped()),egui::Button::new(crate::i18n::tr_static("Force Run to Cursor")).shortcut_text("Ctrl+Alt+F9"));crate::a11y::menu_item(&force,crate::i18n::tr_static("Force Run to Cursor"),"Ctrl+Alt+F9");if force.clicked(){self.debugger_force_run_to_cursor();ui.close();}
 
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun, Action::RunWithConcurrencyDiagram, Action::RestartDebug, Action::ToggleTemporaryLineBreakpoint, Action::MuteBreakpoints, Action::SmartStepInto, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::QuickEvaluateExpression] {
                     item(ui, &mut pending, a);

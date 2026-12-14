@@ -4,6 +4,8 @@
 //! show only an icon.
 
 pub use crate::accessibility_policy::{reduced_motion, spinner, spinner_sized};
+pub use menus::{menu_item, menu_separator, MenuBar};
+mod menus;
 use egui::accesskit::Role;
 
 /// Accessible names for icon-only widgets.

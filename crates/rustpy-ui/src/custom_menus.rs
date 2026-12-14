@@ -52,7 +52,7 @@ pub fn render(
         for entry in entries {
             match entry {
                 Entry::Separator => {
-                    ui.separator();
+                    crate::a11y::menu_separator(ui);
                 }
                 Entry::Group { label, children } => {
                     let top_level = !egui::menu::is_in_menu(ui);

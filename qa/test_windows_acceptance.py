@@ -80,6 +80,15 @@ class WindowsAcceptanceScriptTests(unittest.TestCase):
         expected = re.search(r"foreach \(\$M in @\(([^)]*)\)\)", self.text).group(1)
         self.assertEqual(re.findall(r"'([^']+)'", expected), marks)
 
+    def test_menu_bar_roles_and_keyboard_entry_are_hard_checks(self):
+        menu = self.text[self.text.index('    # Menu bar.'):self.text.index('    # Find Action.')]
+        for name in ('the menu bar and the open File menu are exposed as menu bar / menu / menu items',
+                     'File menu: Down moves into the open menu'):
+            self.assertIn(f"Check 'B' ", menu[menu.index(name) - 80:menu.index(name)], name)
+        self.assertNotIn("'warn'", menu)
+        for role in (r'\[MenuBar\]', r'\[Menu\] ', r'\[MenuItem\] ', 'expand=Expanded'):
+            self.assertIn(role, menu)
+
     def test_result_bundle_and_exit_codes(self):
         for name in ('results.json', 'summary.txt', 'nvda.log', "uia-$Label.txt", 'screenshots'):
             self.assertIn(name, self.text)
