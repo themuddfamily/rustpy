@@ -124,6 +124,8 @@ mod file_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
+#[cfg(test)]
+mod frame_cost_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod framework_shell_acceptance_tests;
 #[cfg(test)]
