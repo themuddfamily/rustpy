@@ -1222,6 +1222,12 @@ mod tests {
                 &[],
             )
             .unwrap();
+        // The session starts on a worker; the quit below consents to its process.
+        let started = std::time::Instant::now();
+        while app.terminal_panel.tabs[0].terminal.is_starting() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         // The barrier keeps the terminal's reader thread alive after its output
         // ends, until released. (A second descriptor of the PTY's terminal device
         // is no barrier: macOS revokes it when the session leader exits.)

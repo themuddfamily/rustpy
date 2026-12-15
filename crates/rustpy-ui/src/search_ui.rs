@@ -1373,6 +1373,9 @@ pub struct SearchEverywhere {
     /// what the index or the scan found in those files.
     unsaved: Vec<(String, String, PathBuf, usize)>,
     unsaved_paths: HashSet<PathBuf>,
+    /// The symbols of each unsaved editor by the document version they were
+    /// found in: an open with unchanged editors parses none of them again.
+    unsaved_cache: HashMap<PathBuf, (UnsavedVersion, Vec<Symbol>)>,
     /// The project and library symbol indexes (see `crate::symbol_index`).
     pub index: IndexSnapshot,
     /// "Include non-project items": library symbols and files too.
@@ -1469,6 +1472,7 @@ impl Default for SearchEverywhere {
             symbols_job: None,
             unsaved: Vec::new(),
             unsaved_paths: HashSet::new(),
+            unsaved_cache: HashMap::new(),
             index: IndexSnapshot::default(),
             include_non_project: false,
             last_include: false,
@@ -1579,15 +1583,31 @@ impl SearchEverywhere {
         }
     }
 
-    /// The text of open editors with unsaved changes, `(path, text)`: Go to
+    /// Open editors with unsaved changes, `(path, version, text)`: Go to
     /// Symbol / Class find what they declare now rather than what is on disk.
-    pub fn set_unsaved(&mut self, buffers: impl IntoIterator<Item = (PathBuf, String)>) {
+    /// An editor whose document and version are those of the last call is
+    /// neither copied (`text` is not called) nor parsed again.
+    pub fn set_unsaved<F: FnOnce() -> String>(
+        &mut self,
+        buffers: impl IntoIterator<Item = (PathBuf, UnsavedVersion, F)>,
+    ) {
         self.unsaved.clear();
         self.unsaved_paths.clear();
-        for (path, text) in buffers {
-            self.unsaved.extend(symbols_in_text(&path, &text));
-            self.unsaved_paths.insert(path);
+        let mut cache = HashMap::new();
+        for (path, version, text) in buffers {
+            let symbols = match self.unsaved_cache.remove(&path) {
+                Some((cached, symbols)) if cached == version => symbols,
+                _ => {
+                    UNSAVED_PARSES.with(|n| n.set(n.get() + 1));
+                    symbols_in_text(&path, &text())
+                }
+            };
+            self.unsaved.extend(symbols.iter().cloned());
+            self.unsaved_paths.insert(path.clone());
+            cache.insert(path, (version, symbols));
         }
+        // Editors saved or closed since drop out.
+        self.unsaved_cache = cache;
     }
 
     /// Project symbols for the "Import" quick fix of unresolved references:
@@ -2186,6 +2206,15 @@ fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {
 
 /// A project symbol for Go to Symbol: `(name, signature detail, path, 0-based line)`.
 pub type Symbol = (String, String, PathBuf, usize);
+
+/// Which text of an editor its symbols were found in: the document's identity
+/// and its version counter.
+pub type UnsavedVersion = (rustpy_text::DocumentId, u64);
+
+thread_local! {
+    /// Unsaved editors parsed by [`SearchEverywhere::set_unsaved`] on this thread.
+    pub(crate) static UNSAVED_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Collects class/function symbols from project Python files (for Go to Symbol).
 pub fn scan_symbols(root: &Path) -> Vec<Symbol> {
@@ -3204,7 +3233,12 @@ mod tests {
             })
             .collect();
         assert_eq!(indexed, [("item".to_owned(), "C".to_owned(), 2)]);
-        search.set_unsaved([(scratch.0.join("model.py"), source.to_owned())]);
+        let document = rustpy_text::Document::new(source);
+        search.set_unsaved([(
+            scratch.0.join("model.py"),
+            (document.identity(), document.version()),
+            || source.to_owned(),
+        )]);
         search.rebuild(&scratch.0, &keymap, &[]);
         let unsaved: Vec<_> = search
             .items
@@ -3223,5 +3257,60 @@ mod tests {
         assert!(search
             .import_fix_symbols()
             .all(|symbol| !symbol.0.contains('.')));
+    }
+}
+
+/// Opening Search Everywhere with large unsaved editors parsed each of them
+/// on every open; the symbols are kept by document version.
+#[cfg(test)]
+mod unsaved_symbol_cache {
+    use super::*;
+
+    fn parses() -> usize {
+        UNSAVED_PARSES.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn unchanged_unsaved_editors_are_not_copied_or_parsed_again() {
+        let mut search = SearchEverywhere::default();
+        let path = PathBuf::from("/unsaved-cache/model.py");
+        let mut document = rustpy_text::Document::new("def first():\n    pass\n");
+        let copies = std::cell::Cell::new(0);
+        let open = |search: &mut SearchEverywhere, document: &rustpy_text::Document| {
+            let before = parses();
+            search.set_unsaved([(
+                path.clone(),
+                (document.identity(), document.version()),
+                || {
+                    copies.set(copies.get() + 1);
+                    document.text()
+                },
+            )]);
+            let names: Vec<String> = search.unsaved.iter().map(|s| s.0.clone()).collect();
+            (parses() - before, names)
+        };
+        assert_eq!(open(&mut search, &document), (1, vec!["first".into()]));
+        // Opened again with the same text: a cache hit.
+        assert_eq!(open(&mut search, &document), (0, vec!["first".into()]));
+        assert_eq!(copies.get(), 1, "the text was copied once");
+        // An edit makes a new version: parsed again.
+        document
+            .set_text(
+                "def first():\n    pass\ndef second():\n    pass\n",
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            open(&mut search, &document),
+            (1, vec!["first".into(), "second".into()])
+        );
+        assert_eq!(open(&mut search, &document).0, 0);
+        // The same version of another document (a reopened file) is not a hit.
+        let reopened = rustpy_text::Document::new("def third():\n    pass\n");
+        assert_eq!(open(&mut search, &reopened), (1, vec!["third".into()]));
+        // A saved editor drops out.
+        search.set_unsaved(std::iter::empty::<(PathBuf, UnsavedVersion, fn() -> String)>());
+        assert!(search.unsaved.is_empty() && search.unsaved_cache.is_empty());
     }
 }

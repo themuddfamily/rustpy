@@ -5568,7 +5568,10 @@ impl IdeApp {
                                 p.extension().and_then(|e| e.to_str()) == Some("py")
                                     && p.starts_with(&root)
                             })
-                            .map(|p| (p.clone(), t.state.doc.text()))
+                            .map(|p| {
+                                let doc = &t.state.doc;
+                                (p.clone(), (doc.identity(), doc.version()), || doc.text())
+                            })
                     });
                 self.everywhere.set_unsaved(unsaved);
             }
@@ -12863,16 +12866,26 @@ impl eframe::App for IdeApp {
             self.terminal_panel
                 .set_waker(Arc::new(move || ctx.request_repaint()));
         }
+        if !self.py_console.has_waker() {
+            // Console events wake the UI too; a quiet visible console draws nothing.
+            let ctx = ctx.clone();
+            self.py_console
+                .set_waker(Arc::new(move || ctx.request_repaint()));
+        }
         if self.terminal_panel.poll() {
             ctx.request_repaint();
-        } else if self.bottom == Some(BottomTool::PythonConsole) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        } else if self.py_console.awaiting_exit() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.sync_runtime_types(now);
         self.poll_runtime_docs();
         self.py_console.configure_output(&self.settings.run_console);
         self.sync_editor_preferences();
         self.sync_analysis(now);
+        self.prewarm_completion(&ctx);
+        if self.settings.inspections.spelling {
+            prewarm_spell_dictionary(self.project.as_ref().map(|p| p.root.as_path()));
+        }
         // Existing annotation lifecycle owns parsing; lenses only capture a
         // matching cached FileInfo and wait while that lifecycle catches up.
         let mut code_vision = std::mem::take(&mut self.code_vision);
@@ -13285,10 +13298,14 @@ impl eframe::App for IdeApp {
                     }
                     None => log::error!("screenshot buffer size mismatch"),
                 }
+                // As a confirmed exit does: a terminal session or console
+                // still running would keep the window open.
+                self.terminate_processes();
                 self.exit_requested = true;
             }
-            if elapsed > screenshot_deadline {
+            if elapsed > screenshot_deadline && !self.exit_requested {
                 log::error!("screenshot timed out");
+                self.terminate_processes();
                 self.exit_requested = true;
             }
         }
@@ -13591,24 +13608,66 @@ fn save_completion_stats(stats: &std::collections::HashMap<String, u32>) {
     }
 }
 
+thread_local! {
+    /// Spelling dictionaries built on this thread (tests check the UI thread builds none).
+    static SPELL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Builds the spelling dictionary of `root` on a worker, once per project, so
+/// the first analysis of an editor does not build it in a frame.
+fn prewarm_spell_dictionary(root: Option<&Path>) {
+    static WARMED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let Some(root) = root else { return };
+    {
+        let mut warmed = WARMED.lock().unwrap_or_else(|error| error.into_inner());
+        if warmed.as_deref() == Some(root) {
+            return;
+        }
+        *warmed = Some(root.to_path_buf());
+    }
+    let root = root.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("spelling dictionary".into())
+        .spawn(move || {
+            let _ = spell_dictionary_for(Some(&root));
+        });
+}
+
+static SPELL_DICTIONARY: std::sync::OnceLock<
+    std::sync::RwLock<Option<std::sync::Arc<rustpy_spell::Dictionary>>>,
+> = std::sync::OnceLock::new();
+
 /// The spelling dictionary: bundled words plus `<config>/dictionary.txt` (loaded once).
 fn spell_dictionary() -> std::sync::Arc<rustpy_spell::Dictionary> {
-    static DICT: std::sync::OnceLock<
-        std::sync::RwLock<Option<std::sync::Arc<rustpy_spell::Dictionary>>>,
-    > = std::sync::OnceLock::new();
-    let cell = DICT.get_or_init(Default::default);
+    let cell = SPELL_DICTIONARY.get_or_init(Default::default);
     if !reload_marker().load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(d) = cell.read().ok().and_then(|g| g.clone()) {
             return d;
         }
     }
+    // Built under the lock: a caller arriving meanwhile (the UI thread while
+    // the warm-up builds it) waits for this build instead of starting another.
+    let mut guard = cell.write().unwrap_or_else(|error| error.into_inner());
+    if !reload_marker().load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(d) = guard.clone() {
+            return d;
+        }
+    }
+    SPELL_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let words = rustpy_spell::load_user_words(user_dictionary_path()).unwrap_or_default();
     let d = std::sync::Arc::new(rustpy_spell::Dictionary::bundled().with_user_words(&words));
-    if let Ok(mut g) = cell.write() {
-        *g = Some(d.clone());
-    }
+    *guard = Some(d.clone());
     reload_marker().store(false, std::sync::atomic::Ordering::Relaxed);
     d
+}
+
+/// Whether the spelling dictionary is built (see [`prewarm_spell_dictionary`]).
+#[cfg(test)]
+fn spell_dictionary_built() -> bool {
+    SPELL_DICTIONARY
+        .get()
+        .and_then(|cell| cell.read().ok())
+        .is_some_and(|dictionary| dictionary.is_some())
 }
 
 /// Project words extend the IDE dictionary without changing another project's

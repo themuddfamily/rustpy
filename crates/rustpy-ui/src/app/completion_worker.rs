@@ -142,6 +142,12 @@ pub(super) struct CompletionWorker {
     large_done: Option<(Origin, Arc<LargeLookup>)>,
     /// `second_press` of the request whose result is being applied.
     resume: Option<bool>,
+    /// The analysis world a throwaway lookup warmed (see
+    /// [`IdeApp::prewarm_completion`]), and that lookup while it runs.
+    warmed: Option<usize>,
+    warming: Option<TaskHandle<()>>,
+    /// The lookup's fonts were laid out once in this context.
+    fonts_warmed: bool,
 }
 
 impl Default for CompletionWorker {
@@ -163,6 +169,9 @@ impl Default for CompletionWorker {
             large: None,
             large_done: None,
             resume: None,
+            warmed: None,
+            warming: None,
+            fonts_warmed: false,
         }
     }
 }
@@ -217,11 +226,102 @@ impl CompletionWorker {
     }
 }
 
-fn world(analysis: &Arc<Analysis>) -> Option<usize> {
+pub(super) fn world(analysis: &Arc<Analysis>) -> Option<usize> {
     Some(Arc::as_ptr(analysis) as usize)
 }
 
+/// The fonts and characters the lookup list paints (see `IdeApp::draw_completion`).
+const LOOKUP_FONTS: [f32; 3] = [9.0, 12.0, 13.5];
+const LOOKUP_GLYPHS: &str =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.,:;()[]{}<>=+-*/|'\"…→ ";
+
+impl CompletionWorker {
+    /// Whether the warm-up lookup is still running (as of the last frame).
+    #[cfg(test)]
+    pub(super) fn warming(&self) -> bool {
+        self.warming.is_some()
+    }
+
+    /// The analysis world the warm-up lookup ran for, and whether the
+    /// lookup's fonts were laid out.
+    #[cfg(test)]
+    pub(super) fn warmed(&self) -> (Option<usize>, bool) {
+        (self.warmed, self.fonts_warmed)
+    }
+}
+
 impl IdeApp {
+    /// The first lookup of a session paid for what the completion engine
+    /// initialises on first use (the builtins' and typing stubs' analysis,
+    /// keyword tables): it ran past the short grace in which the UI waits
+    /// for its result. Once the active Python editor's analysis is current,
+    /// one throwaway lookup runs on a worker instead (once per analysis
+    /// world), and the lookup's fonts are laid out once, in an idle frame.
+    pub(super) fn prewarm_completion(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.completion_worker.warming {
+            if job.try_result().is_some() {
+                self.completion_worker.warming = None;
+            }
+        }
+        if self.completion_worker.pending()
+            || self.completion.visible
+            || !self.background_features().completion_popup
+        {
+            return;
+        }
+        let Some(project) = &self.project else {
+            return;
+        };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            return;
+        };
+        if tab.state.language != Language::Python
+            || tab.state.synced_version != Some(tab.state.doc.version())
+        {
+            return;
+        }
+        if !self.completion_worker.fonts_warmed {
+            self.completion_worker.fonts_warmed = true;
+            ctx.fonts_mut(|fonts| {
+                for size in LOOKUP_FONTS {
+                    let _ = fonts.layout_no_wrap(
+                        LOOKUP_GLYPHS.to_string(),
+                        egui::FontId::proportional(size),
+                        Color32::WHITE,
+                    );
+                }
+            });
+        }
+        let analysis = project.analysis.clone();
+        if self.completion_worker.warmed == world(&analysis) {
+            return;
+        }
+        let Some(file) = tab
+            .state
+            .path
+            .as_ref()
+            .and_then(|path| analysis.file_for_path(path))
+        else {
+            return;
+        };
+        self.completion_worker.warmed = world(&analysis);
+        let caret = TextSize::of(&*file.text);
+        let job = TaskManager::global()
+            .task("Preparing code completion")
+            .hidden()
+            .spawn(move |progress| {
+                let _ = features::complete_bounded(
+                    &analysis,
+                    &file,
+                    caret,
+                    INFERENCE_BUDGET,
+                    Some(progress.token().clone()),
+                );
+                Ok(())
+            });
+        self.completion_worker.warming = Some(job);
+    }
+
     /// Python candidates (smart completion's with `smart`) for the
     /// identifier at `prefix_start..caret`: the latest result when it still
     /// serves the editor, else a background request. `None` while that
