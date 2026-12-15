@@ -185,6 +185,8 @@ fn tab_and_shift_tab_cycle_inside_the_settings_dialog() {
     // Few pages in the tree, so the cycle wraps around within the test.
     f.app.settings_ui.search = "appearance".into();
     f.app.settings_ui.page = SettingsPage::Appearance;
+    // The pages found by option name join the tree once the index is built.
+    f.app.settings_ui.option_search.wait();
     frame(&mut f, vec![]);
     frame(&mut f, vec![]);
     for shift in [false, true] {
