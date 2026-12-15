@@ -48,7 +48,7 @@ From a PowerShell window the same run is
 | `-Audible` | let the private NVDA speak with its default voice |
 | `-NvdaInstaller <exe>` | use an already downloaded `nvda_2026.3.2.exe` (the SHA-256 must match) |
 | `-NoOpenGl2` | the machine has no OpenGL 2.0 driver: also check that RustPy draws with Direct3D 12 |
-| `-SpeechLatencyWarnMs <ms>` | warn when a stop's key press to first speech is slower (default by renderer, see below) |
+| `-SpeechLatencyWarnMs <ms>` | warn when NVDA takes longer to answer a key press (default by renderer, see below) |
 
 Exit code 0: all checks passed; 1: a check failed; 2: the run could not be set
 up (for example no download); 3: refused because NVDA is running.
@@ -96,9 +96,11 @@ RustPy with code 0 and leave no child process. The portable NVDA is quit with it
   between two marks in Part A, a stop in Part B); the worst input frame, the
   highest p95 and the median p50 of RustPy's `frames with input` summaries;
   the slowest background tasks and analyses. In Part B, for every stop that
-  sent keys, the time from the first key press NVDA logged to the first thing
-  it said with RustPy in front. Any freeze **fails** its part's check. A stop
-  slower than the speech limit is a **warning**: 500 ms with a graphics driver,
+  sent keys, the time from each key press NVDA logged to the next thing it said
+  with RustPy in front (the longest per stop; when the script sends several
+  keys before anything is said, such as the letters of a typed word, from the
+  last of them). Any freeze **fails** its part's check. A stop slower than the
+  speech limit is a **warning**: 500 ms with a graphics driver,
   1000 ms with software OpenGL (llvmpipe), 5000 ms when RustPy draws on the
   CPU (WARP, softpipe), or `-SpeechLatencyWarnMs`. Measured without a freeze,
   the slowest key took 0.26 s on a PC with a graphics driver, 0.28 s with

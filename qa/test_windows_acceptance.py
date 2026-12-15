@@ -146,7 +146,7 @@ RUSTPY_LOG = """\
 [2026-01-10T10:00:22Z DEBUG rustpy_ui::freeze] frames with input: n=14 p50=3 ms p95=12 ms max=1903 ms
 [2026-01-10T10:00:22Z WARN  rustpy_ui::freeze] UI freeze: a frame took 1903 ms (last action: typing)
 [2026-01-10T10:00:32Z DEBUG rustpy_ui::freeze] frames with input: n=5 p50=1 ms p95=2 ms max=2 ms
-[2026-01-10T10:00:40Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1001 ms (last action: Find Action). Background tasks: [].
+[2026-01-10T10:00:50Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1001 ms (last action: Find Action). Background tasks: [].
 """
 
 NVDA_LOG = """\
@@ -182,6 +182,12 @@ IO - speech.speech.speak (@@33.000@@) - MainThread (100):
 Speaking [LangChangeCommand ('en'), 'write to a.b@c.example', CancellableSpeech (still valid)]
 IO - inputCore.InputManager.executeGesture (@@35.010@@) - winInputHook (101):
 Input: kb(desktop):escape
+IO - inputCore.InputManager.executeGesture (@@37.010@@) - winInputHook (101):
+Input: kb(desktop):control+home
+IO - inputCore.InputManager.executeGesture (@@37.290@@) - winInputHook (101):
+Input: kb(desktop):downArrow
+IO - speech.speech.speak (@@37.330@@) - MainThread (100):
+Speaking [LangChangeCommand ('en'), 'Line 2', CancellableSpeech (still valid)]
 INFO - core.main (@@40.000@@) - MainThread (100):
 NVDA exiting
 """
@@ -195,8 +201,9 @@ SPEC = {
               {'stop': 'Settings: filter pages for Accessibility', 'sent': 19.99, 'ended': 23.0},
               {'stop': 'Settings: Tab', 'sent': 29.99, 'ended': 32.0},
               {'stop': 'Escape, nothing said', 'sent': 35.0, 'ended': 36.0},
+              {'stop': 'editor: Down reads the next line', 'sent': 37.0, 'ended': 39.0},
               {'stop': 'startup, no key', 'sent': None, 'ended': 5.0}],
-    'trace': {'start': -1.0, 'first_frame': 0.5, 'marks': [['startup', 5.0], ['settings', 21.0]], 'end': 45.0},
+    'trace': {'start': -1.0, 'first_frame': 0.5, 'marks': [['startup', 5.0], ['settings', 21.0]], 'end': 55.0},
     'renderers': ['OpenGL 3.3.0 NVIDIA 621.47, NVIDIA GeForce RTX 5070 Ti/PCIe/SSE2 (NVIDIA Corporation)',
                   'OpenGL 4.6 (Core Profile) Mesa 26.3.1, llvmpipe (LLVM 23.1.6, 256 bits) (Mesa)',
                   'Direct3D 12 (wgpu Dx12 backend), Microsoft Basic Render Driver (CPU, software), driver 10.0'],
@@ -298,14 +305,18 @@ class WindowsAcceptanceTimingTests(unittest.TestCase):
         by_stop = {m['stop']: m for m in latency['measured']}
         self.assertEqual(by_stop['Ctrl+Alt+S opens Settings']['latency_ms'], 180)
         self.assertEqual(by_stop['Ctrl+Alt+S opens Settings']['key'], 'control+alt+s')
-        # From the first typed character to the echo.
-        self.assertEqual(by_stop['Settings: filter pages for Accessibility']['latency_ms'], 1900)
+        # From the last character typed before anything was said to the echo.
+        self.assertEqual(by_stop['Settings: filter pages for Accessibility']['latency_ms'], 1860)
+        self.assertEqual(by_stop['Settings: filter pages for Accessibility']['key'], 'c')
         # Speech while another program had the foreground does not count.
         self.assertEqual(by_stop['Settings: Tab']['latency_ms'], 1100)
-        self.assertEqual(by_stop['Settings: Tab']['first_speech'], 'OK button')
+        self.assertEqual(by_stop['Settings: Tab']['speech'], 'OK button')
         self.assertIsNone(by_stop['Escape, nothing said']['latency_ms'])
+        # The script's pause between two keys is not counted when the first is not answered.
+        self.assertEqual((by_stop['editor: Down reads the next line']['latency_ms'], by_stop['editor: Down reads the next line']['key']), (40, 'downArrow'))
+        self.assertEqual((by_stop['editor: Down reads the next line']['keys'], by_stop['editor: Down reads the next line']['answered']), (2, 1))
         self.assertNotIn('startup, no key', by_stop)
-        self.assertEqual((latency['stops'], latency['without_speech'], latency['worst_ms']), (3, 1, 1900))
+        self.assertEqual((latency['stops'], latency['without_speech'], latency['worst_ms']), (4, 1, 1860))
         self.assertEqual(latency['worst_stop'], 'Settings: filter pages for Accessibility')
         self.assertEqual([s['stop'] for s in latency['slow']], ['Settings: filter pages for Accessibility', 'Settings: Tab'])
 

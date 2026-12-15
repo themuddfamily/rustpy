@@ -26,7 +26,7 @@ RustPy window is being driven):
   Timings  Time to the main window, every UI freeze RustPy logged (with the
           step that was running; a freeze fails), the input frame times, the
           slowest background tasks and, for every stop, the time from the key
-          press to NVDA's first speech (a slow stop is a warning).
+          press to NVDA's speech (a slow stop is a warning).
 
 Nothing is installed and no administrator rights are needed. An NVDA that is
 already running is never touched: the script refuses to start (use -SkipNvda
@@ -61,7 +61,7 @@ Options:
                        a hosted CI runner without Mesa): also check that RustPy
                        found OpenGL missing and drew with Direct3D 12 instead
   -SpeechLatencyWarnMs <ms>
-                       warn when a stop's key press to first speech takes longer
+                       warn when NVDA takes longer to answer a key press
                        (default by renderer: 500 with a graphics driver, 1000
                        with software OpenGL, 5000 when drawing on the CPU)
 #>
@@ -368,8 +368,11 @@ function Format-NvdaLog($Entries, $Timeline) {
     return [ordered]@{ text = ($Out -join "`r`n") + "`r`n"; removed = $Removed; notifications = $Notifications }
 }
 
-# Key press to first speech for each stop that sent keys: from the first key press of the stop
-# that NVDA logged to the first thing NVDA said after it while RustPy had the foreground.
+# Key press to speech for each stop that sent keys: for every key press NVDA logged that NVDA
+# answered (spoke, with RustPy in front, before the next key press), the time to that speech;
+# the stop's latency is the longest. A key the script sends on before anything is said (the
+# characters of a typed word, or a key that moves nothing) is timed from the last of them, so the
+# script's own pauses between keys do not count, and a freeze that holds back the echo does.
 function Measure-SpeechLatency($Stops, $Entries, $Timeline) {
     $Out = New-Object System.Collections.Generic.List[object]
     foreach ($S in $Stops) {
@@ -377,20 +380,21 @@ function Measure-SpeechLatency($Stops, $Entries, $Timeline) {
         $Ended = ConvertFrom-RoundTrip "$($S.ended)"
         if (-not $Sent -or -not $Ended) { continue }
         $Sent = $Sent.ToLocalTime(); $Ended = $Ended.ToLocalTime()
-        $Key = $null; $Said = $null
+        $Pending = $null; $Keys = 0; $Answered = 0; $Ms = $null; $Key = $null; $Said = $null
         foreach ($E in $Entries) {
             if ($E.time -gt $Ended) { break }
-            if (-not $Key) {
-                if ($E.kind -eq 'gesture' -and $E.time -ge $Sent.AddMilliseconds(-150)) { $Key = $E }
-                continue
-            }
-            if ($E.kind -eq 'speech' -and $E.text.Trim() -and -not (Test-ForeignNotification $E.text) -and (Test-OursAt $Timeline $E.time)) { $Said = $E; break }
+            if ($E.time -lt $Sent.AddMilliseconds(-150)) { continue }
+            if ($E.kind -eq 'gesture') { $Pending = $E; $Keys++; continue }
+            if (-not $Pending -or $E.kind -ne 'speech' -or -not $E.text.Trim() -or (Test-ForeignNotification $E.text) -or -not (Test-OursAt $Timeline $E.time)) { continue }
+            $Gap = [int][math]::Round(($E.time - $Pending.time).TotalMilliseconds)
+            if ($null -eq $Ms -or $Gap -gt $Ms) { $Ms = $Gap; $Key = $Pending; $Said = $E }
+            $Answered++; $Pending = $null
         }
-        if (-not $Key) { continue }
-        $Ms = if ($Said) { [int][math]::Round(($Said.time - $Key.time).TotalMilliseconds) } else { $null }
+        if (-not $Keys) { continue }
         $First = if ($Said) { $Said.text } else { '' }
         if ($First.Length -gt 80) { $First = $First.Substring(0, 80) + '...' }
-        $Out.Add([ordered]@{ stop = "$($S.stop)"; key = ($Key.text -replace '^kb\([^)]*\):', ''); latency_ms = $Ms; first_speech = $First })
+        $KeyName = if ($Key) { $Key.text -replace '^kb\([^)]*\):', '' } else { '' }
+        $Out.Add([ordered]@{ stop = "$($S.stop)"; key = $KeyName; latency_ms = $Ms; speech = $First; keys = $Keys; answered = $Answered })
     }
     return $Out.ToArray()
 }
@@ -938,8 +942,11 @@ function Focused-Element {
 $script:ShotsSkipped = New-Object System.Collections.Generic.List[string]
 function Save-Shot([IntPtr]$Hwnd, [string]$Name) {
     try {
-        # A copy of the screen: only while RustPy is in front, so that no other window is in it.
-        if ([RustPyNvdaQa.Native]::ForegroundPid() -ne [RustPyNvdaQa.Native]::PidOf($Hwnd)) { $script:ShotsSkipped.Add($Name); return $false }
+        # A copy of the screen: only while RustPy is in front, so that no other window is in it
+        # (between two windows, for a moment, no window is in front).
+        $Owner = [RustPyNvdaQa.Native]::PidOf($Hwnd)
+        for ($Try = 0; $Try -lt 10 -and [RustPyNvdaQa.Native]::ForegroundPid() -ne $Owner; $Try++) { Start-Sleep -Milliseconds 100 }
+        if ([RustPyNvdaQa.Native]::ForegroundPid() -ne $Owner) { $script:ShotsSkipped.Add($Name); return $false }
         $R = [RustPyNvdaQa.Native]::Frame($Hwnd)
         $W = $R.Right - $R.Left; $H = $R.Bottom - $R.Top
         if ($W -le 0 -or $H -le 0) { return $false }
@@ -1315,7 +1322,7 @@ function Check-SpeechLatency($Entries, $Limit) {
     $Timeline = Resolve-Foreground (Get-ForegroundChanges) $script:OurPids
     $Summary2 = Get-LatencySummary (Measure-SpeechLatency $Stops $Entries $Timeline) $Limit
     $Timings.speech_latency = $Summary2
-    $Name = "key press to NVDA's first speech within $($Limit.ms) ms at every stop ($($Limit.reason))"
+    $Name = "NVDA speaks within $($Limit.ms) ms of every key press it answers ($($Limit.reason))"
     if (-not $Summary2.stops) { Add-Check 'B' $Name 'warn' 'no key press followed by speech was found in the NVDA log'; return }
     $Overall = "worst $($Summary2.worst_ms) ms at '$($Summary2.worst_stop)', p95 $($Summary2.p95_ms) ms, median $($Summary2.p50_ms) ms over $($Summary2.stops) stops"
     if (@($Summary2.slow).Count) {
@@ -1337,8 +1344,8 @@ function Say-Timings($T) {
     }
     $L = $T.speech_latency
     if ($L -and $L.stops) {
-        Say "Key press to NVDA's first speech: median $($L.p50_ms) ms, p95 $($L.p95_ms) ms, worst $($L.worst_ms) ms over $($L.stops) stops (warning above $($L.limit_ms) ms: $($L.limit_reason))"
-        foreach ($S in $L.slowest) { Say "  $($S.latency_ms) ms  $($S.stop) [$($S.key)]: $($S.first_speech)" }
+        Say "Key press to NVDA's speech (slowest key of each stop): median $($L.p50_ms) ms, p95 $($L.p95_ms) ms, worst $($L.worst_ms) ms over $($L.stops) stops (warning above $($L.limit_ms) ms: $($L.limit_reason))"
+        foreach ($S in $L.slowest) { Say "  $($S.latency_ms) ms  $($S.stop) [$($S.key)]: $($S.speech)" }
     }
 }
 
