@@ -15,6 +15,11 @@ use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
 #[cfg(test)]
 #[path = "settings_accessibility_tests.rs"]
 mod accessibility_tests;
+#[path = "settings_search.rs"]
+mod option_search;
+#[cfg(test)]
+#[path = "settings_search_tests.rs"]
+mod search_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum SettingsPage {
@@ -387,6 +392,8 @@ pub(super) struct SettingsUi {
     pub inspection_focus: Option<String>,
     pub inspection_request_focus: bool,
     pub search: String,
+    /// Which pages show the options a search names (built when the dialog opens).
+    pub option_search: option_search::SettingsSearch,
     pub keymap_filter: String,
     /// Action whose shortcut is being recorded.
     pub recording: Option<Action>,
@@ -1325,6 +1332,11 @@ impl IdeApp {
             self.take_settings_snapshot();
             self.settings_ui.message = None;
             self.end_shortcut_capture();
+            // Off the UI thread: indexing deserializes the settings once per option.
+            self.settings_ui.option_search.start(&self.settings);
+        }
+        if self.settings_ui.option_search.poll() && !self.settings_ui.search.trim().is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let frame = self.frame_count;
         let modified: Vec<SettingsPage> = match &self.settings_ui.snapshot {
@@ -1374,9 +1386,10 @@ impl IdeApp {
                 ui.set_min_width(ui.available_width());
                 egui::ScrollArea::vertical().id_salt("settings_tree_scroll").show(ui, |ui| {
                     let filter = self.settings_ui.search.trim().to_lowercase();
+                    let option_pages = self.settings_ui.option_search.pages_matching(&filter);
                     for (group, pages) in TREE {
                         if !filter.is_empty()&&self.dialog_workspace.prefs.search_sections.contains(*group){continue;}
-                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, page)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)||self.settings_option_matches(*page,&filter)).collect();
+                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, page)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)||option_pages.contains(*page)).collect();
                         if visible.is_empty() {
                             continue;
                         }
