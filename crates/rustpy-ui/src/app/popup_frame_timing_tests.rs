@@ -12,7 +12,9 @@
 //! `RUSTPY_POPUP_TIMING_FILES` sets the large project's file count (3,000),
 //! `RUSTPY_POPUP_TIMING_ONLY` limits it to some surfaces (`GoToFile,Completion`)
 //! and `RUSTPY_POPUP_TIMING_ROUNDS` sets the rounds per project (2);
-//! `RUSTPY_POPUP_TIMING_FRAMES` prints every frame. Frames over 100 ms are
+//! `RUSTPY_POPUP_TIMING_FRAMES` prints every frame and
+//! `RUSTPY_POPUP_TIMING_LIBRARIES` waits for the interpreter's libraries to be
+//! indexed (when the test finds an interpreter). Frames over 100 ms are
 //! printed as they happen.
 //!
 //! The regression tests below check the work the UI thread does, not times.
@@ -104,7 +106,7 @@ impl Harness {
             time: 0.0,
             frames: Vec::new(),
         };
-        harness.wait_for_indexes();
+        harness.wait_for_indexes(std::env::var_os("RUSTPY_POPUP_TIMING_LIBRARIES").is_some());
         harness
     }
 
@@ -139,7 +141,7 @@ impl Harness {
     }
 
     /// Frames until the file list and the project's symbol index are built.
-    fn wait_for_indexes(&mut self) {
+    fn wait_for_indexes(&mut self, wait_for_libraries: bool) {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             self.frame(vec![]);
@@ -148,12 +150,10 @@ impl Harness {
                 .project_scope()
                 .is_some_and(|scope| self.app.project_index.files.files_for(&scope).is_some());
             let index = &self.app.everywhere.index;
-            // The interpreter's libraries too (Go to Symbol with non-project items).
-            if files_ready
-                && index.project.is_some()
-                && !index.project_pending
-                && !index.library_pending
-            {
+            // The interpreter's libraries only in the timing table: a test
+            // does not wait for a whole standard library to be indexed.
+            let libraries_ready = !index.library_pending || !wait_for_libraries;
+            if files_ready && index.project.is_some() && !index.project_pending && libraries_ready {
                 break;
             }
             assert!(Instant::now() < deadline, "the project was never indexed");
