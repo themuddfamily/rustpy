@@ -490,7 +490,9 @@ fn idle_frames_of_a_long_file_cost_what_a_short_file_costs() {
         for _ in 0..2 {
             ide.frame(wheel(over_editor));
         }
-        let costs: Vec<Cost> = (0..4).map(|_| ide.frame(Vec::new())).collect();
+        // Enough frames for one without a background result to apply: on a busy
+        // machine those arrive late and their work is not what is measured.
+        let costs: Vec<Cost> = (0..16).map(|_| ide.frame(Vec::new())).collect();
         let len = ide.app.tabs[ide.app.active.unwrap()].state.doc.len();
         (costs, usize::from(len), ide)
     };
