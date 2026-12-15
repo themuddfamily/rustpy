@@ -76,6 +76,15 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   programs and Windows notifications are removed), and releases its work folder before
   deleting it. The performance driver has a `dialogs` stage for Settings search, Search
   Everywhere, Go to File, Find Action and the menus.
+- **Performance:** an idle IDE no longer redraws every 50 ms for 300 ms after each caret
+  move or keystroke, and an open Terminal no longer redraws the window every 60 ms; only
+  the focused terminal's cursor blinks.
+- **Performance:** in long files the editor no longer copies the document text, its
+  highlight spans or its fold regions on every frame; idle frames of a 10,000-line file
+  make about 3,500 allocations instead of about 18,000. The menu snapshot is republished
+  only when it changes.
+- **Quality:** the debug log records frame timing for 1.5 s after each key press, to
+  diagnose late screen reader speech.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
