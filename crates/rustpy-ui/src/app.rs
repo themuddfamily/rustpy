@@ -12815,12 +12815,15 @@ impl eframe::App for IdeApp {
         if !rustpy_terminal::poll_retiring_terminals().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
+        if !self.terminal_panel.has_waker() {
+            // Terminal output wakes the UI; a quiet open terminal draws nothing.
+            let ctx = ctx.clone();
+            self.terminal_panel
+                .set_waker(Arc::new(move || ctx.request_repaint()));
+        }
         if self.terminal_panel.poll() {
             ctx.request_repaint();
-        } else if matches!(
-            self.bottom,
-            Some(BottomTool::Terminal | BottomTool::PythonConsole)
-        ) {
+        } else if self.bottom == Some(BottomTool::PythonConsole) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.sync_runtime_types(now);

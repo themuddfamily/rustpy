@@ -402,7 +402,23 @@ pub struct Terminal {
     pub rows: u16,
     pub shell: String,
     /// Incremented whenever new output arrived (for repaint scheduling).
-    generation: Arc<std::sync::atomic::AtomicU64>,
+    generation: Arc<Generation>,
+}
+
+/// The output generation of a terminal, and who to wake when it changes.
+#[derive(Default)]
+struct Generation {
+    value: std::sync::atomic::AtomicU64,
+    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Generation {
+    fn bump(&self) {
+        self.value.fetch_add(1, Ordering::Relaxed);
+        if let Some(waker) = self.waker.lock().clone() {
+            waker();
+        }
+    }
 }
 
 impl Terminal {
@@ -473,7 +489,7 @@ impl Terminal {
         )));
         let tracker = Arc::new(Mutex::new(integration::Tracker::default()));
         let exited = Arc::new(AtomicBool::new(false));
-        let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let generation = Arc::new(Generation::default());
         let drain_gate = Arc::new(DrainGate::default());
         let reader_thread = {
             let drain_gate = drain_gate.clone();
@@ -512,14 +528,14 @@ impl Terminal {
                                     let _ = writer.flush();
                                 }
                             }
-                            generation.fetch_add(1, Ordering::Relaxed);
+                            generation.bump();
                         }
                     }
                 }
                 drain_gate.wait_released();
                 output(&std::mem::take(&mut held));
                 exited.store(true, Ordering::Release);
-                generation.fetch_add(1, Ordering::Relaxed);
+                generation.bump();
             })
         };
         let retirement = Arc::new(Retirement {
@@ -555,7 +571,7 @@ impl Terminal {
                         }
                         drop(master);
                         state.complete.store(true, Ordering::Release);
-                        generation.fetch_add(1, Ordering::Relaxed);
+                        generation.bump();
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -582,7 +598,14 @@ impl Terminal {
     }
 
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        self.generation.value.load(Ordering::Relaxed)
+    }
+
+    /// Calls `waker` (from the terminal's threads) whenever the generation
+    /// changes: new output, or the process ended. A user interface repaints
+    /// from it instead of polling while the terminal is quiet.
+    pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        *self.generation.waker.lock() = Some(waker);
     }
 
     pub fn metadata(&self) -> integration::Metadata {
@@ -604,7 +627,7 @@ impl Terminal {
     }
     pub fn clear(&self) {
         clear_buffer(&mut self.parser.lock(), self.scrollback_limit);
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.bump();
     }
     pub fn all_text(&self) -> String {
         let mut parser = self.parser.lock();
@@ -1234,6 +1257,32 @@ mod tests {
         let start = std::time::Instant::now();
         while t.is_alive() && start.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(!t.is_alive());
+    }
+
+    #[test]
+    fn output_and_exit_call_the_waker() {
+        if cfg!(windows) || !Path::new("/bin/sh").exists() {
+            return;
+        }
+        let mut t = Terminal::spawn(Some("/bin/sh"), Path::new("/"), &[], 80, 24).expect("spawn");
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = woken.clone();
+        t.set_waker(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let before = woken.load(Ordering::SeqCst);
+        t.write(b"echo RUSTPY_WAKE\n");
+        let start = std::time::Instant::now();
+        while woken.load(Ordering::SeqCst) == before && start.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(woken.load(Ordering::SeqCst) > before, "output wakes");
+        t.write(b"exit\n");
+        let start = std::time::Instant::now();
+        while t.is_alive() && start.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!t.is_alive());
     }

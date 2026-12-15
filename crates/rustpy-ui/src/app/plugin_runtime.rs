@@ -328,7 +328,10 @@ impl IdeApp {
         if self.plugin_runtime.document != document {
             self.apply_plugin_file_types();
             self.plugin_runtime.document = document;
-            self.plugin_runtime.due = Some(Instant::now() + Duration::from_millis(300));
+            // Without a runtime plugin there is nobody to tell: no timer, and
+            // no frames drawn while it runs (every caret move started one).
+            self.plugin_runtime.due =
+                (!eligible.is_empty()).then(|| Instant::now() + Duration::from_millis(300));
         }
         if self
             .plugin_runtime
@@ -394,8 +397,11 @@ impl IdeApp {
                 }
             }
         }
-        if self.plugin_runtime.pending.is_some() || self.plugin_runtime.due.is_some() {
+        if self.plugin_runtime.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
+        } else if let Some(due) = self.plugin_runtime.due {
+            // One frame when the document event is due, not one every 50 ms.
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
         }
     }
     pub(super) fn publish_plugin_response(
