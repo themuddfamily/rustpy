@@ -807,10 +807,22 @@ fn completion_is_warmed_on_a_worker_once_per_analysis() {
         std::thread::sleep(Duration::from_millis(5));
         h.frame(vec![]);
     }
-    // Once: later idle frames start no other warm-up.
-    h.idle(5);
-    assert!(!h.app.completion_worker.warming());
-    assert_eq!(h.app.completion_worker.warmed(), (world, true));
+    // Once per world: idle frames start no other warm-up for it (the project
+    // may replace its analysis meanwhile, e.g. once its interpreter is found;
+    // that one is warmed too).
+    loop {
+        h.idle(5);
+        let world = super::completion_worker::world(&h.app.project.as_ref().unwrap().analysis);
+        if !h.app.completion_worker.warming() {
+            assert_eq!(h.app.completion_worker.warmed(), (world, true));
+            h.idle(5);
+            if !h.app.completion_worker.warming() {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the warm-up never settled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The first analysis of an editor built the spelling dictionary in a frame
