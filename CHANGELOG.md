@@ -66,6 +66,16 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   installed packages are listed once until they change, the web-framework check runs only
   for files that use FastAPI, Flask or SQLAlchemy, and pytest fixtures are listed again only
   when a test or `conftest.py` file changes.
+- **Performance:** Search Everywhere, Find Action and Go to File / Class / Symbol open
+  without listing the project's files on the UI thread, so opening them no longer takes
+  longer in larger projects, and typing in them does less work per keystroke. Go to Symbol
+  and Go to Class no longer freeze the IDE before the project is indexed: the fallback scan
+  runs in the background.
+- **Quality:** the Windows acceptance script (version 2) reports timings and fails on a UI
+  freeze, keeps only RustPy's and NVDA's speech and keys in what it collects (other
+  programs and Windows notifications are removed), and releases its work folder before
+  deleting it. The performance driver has a `dialogs` stage for Settings search, Search
+  Everywhere, Go to File, Find Action and the menus.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
