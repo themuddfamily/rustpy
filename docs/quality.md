@@ -141,6 +141,15 @@ sure the binary you check is the one you just built. `RUSTPY_SMOKE_TIMEOUT`,
   Kinds in `--trace-count-only` (default `frame`) are only counted
   (`suppressed_counts` rows); `index` rows carry the frame total, so background
   indexing stays measurable.
+- **Dialogs.** The `dialogs` stage drives what the other stages do not: Settings
+  (Ctrl+Alt+S) and typing in its search field, Search Everywhere (Shift twice) and
+  typing, Go to File and typing, Find Action and typing, and the File menu (Alt+F, with
+  menu mnemonics on in the isolated settings), each step from its `mark` to the next, on
+  a 100-file project. Frame rows are written for this stage (`--trace-count-only`
+  defaults to none), and the result reports for every step its frames, the worst frame
+  and the worst input frame. A step whose worst frame reaches 1000 ms (the
+  freeze detector's threshold) fails, and so does any `UI freeze` warning in RustPy's
+  log, reported with its duration, last action and the step during which it began.
 - `cargo bench --locked` for `qa/` uses `qa/Cargo.lock`; the driver itself does not use
   that lockfile.
 
@@ -154,7 +163,9 @@ fixture project, so never point it at a checkout you do not trust;
 Windows and macOS need native runners for GUI, input and process-cleanup checks. Apply the
 same two-CPU, low-priority limits to the whole process tree there (a Windows job object or
 runner policy; the macOS runner's CPU allocation); `scripts/quality.py --execute` only
-supports Linux.
+supports Linux. On Windows, `qa/windows/run-nvda-acceptance.ps1` (see
+[qa/windows/README.md](../qa/windows/README.md)) also reports timings: any UI freeze in
+RustPy's log fails, and a slow key press to NVDA speech is a warning.
 
 Install only the integrations a gate exercises (Python versions, debugpy, pytest, coverage,
 notebook kernels, SSH, Docker, WSL, database drivers, package managers, the
