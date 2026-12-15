@@ -33,6 +33,8 @@ pub struct TerminalTab {
     /// scrollback row, see [`BufferPos`]), so it stays on its text while the
     /// view scrolls.
     selection: Option<TermSelection>,
+    /// Why the shell could not be started (reported once, shown in the tab).
+    start_error: Option<String>,
 }
 
 /// A selection plus the buffer state its coordinates refer to.
@@ -208,6 +210,9 @@ pub struct TerminalPanel {
     last_modifiers: egui::Modifiers,
     /// Called from a terminal's threads when it has new output or ended.
     waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Tests: the next session's start waits for this before it starts.
+    #[cfg(test)]
+    start_gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Default for TerminalPanel {
@@ -239,6 +244,8 @@ impl Default for TerminalPanel {
             pending_paste_tab: None,
             last_modifiers: egui::Modifiers::NONE,
             waker: None,
+            #[cfg(test)]
+            start_gate: None,
         }
     }
 }
@@ -377,67 +384,38 @@ impl TerminalPanel {
             port: profile.ssh_port,
             key: profile.ssh_key.clone(),
         };
-        let mut plan = rustpy_terminal::session::plan(&target, &directory)?;
+        let plan = rustpy_terminal::session::plan(&target, &directory)?;
         let integrate = self.preferences.shell_integration && !plan.remote;
-        let shell_name = Path::new(&plan.program)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase();
-        let startup = if integrate {
-            activation_command(&shell_name, &extra)
-        } else {
-            None
-        };
-        // Integration is injected through generated startup files where the shell
-        // supports it, so nothing is echoed; typed input is the fallback only.
-        let injected = if integrate {
-            match rustpy_terminal::integration::launch(
-                &plan.program,
-                &plan.args,
-                &self.preferences.prompt_prefix,
-                startup.as_deref(),
-                integration,
-            ) {
-                Ok(launch) => launch,
-                Err(err) => {
-                    log::warn!("terminal: cannot write shell integration files: {err}");
-                    None
+        let prefix = self.preferences.prompt_prefix.clone();
+        let integration = integration.to_path_buf();
+        let command = command_line(&plan.program, &plan.args);
+        #[cfg(test)]
+        let gate = self.start_gate.take();
+        // Writing the integration startup files and starting the shell (slow
+        // under ConPTY) run on the terminal's worker: the tab shows at once.
+        let prepare = {
+            let plan = plan.clone();
+            move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
                 }
+                prepare_shell(plan, extra, integrate, &prefix, &integration)
             }
-        } else {
-            None
         };
-        if let Some(launch) = &injected {
-            plan.args = launch.args.clone();
-            extra.extend(launch.env.iter().cloned());
-        }
-        let mut t = Terminal::spawn_configured(
+        let t = Terminal::start(
             &plan.program,
-            &plan.args,
             &plan.cwd,
-            &extra,
             120,
             30,
             self.preferences.scrollback,
-        )?;
-        if integrate && injected.is_none() {
-            if let Some(command) = &startup {
-                t.write(format!("{command}\r").as_bytes());
-            }
-            if let Some(setup) = rustpy_terminal::integration::shell_setup(
-                &plan.program,
-                &self.preferences.prompt_prefix,
-            ) {
-                t.write(setup.as_bytes());
-            }
-        }
+            prepare,
+        );
         let title = if self.preferences.tab_name.is_empty() {
             profile.name.clone()
         } else {
             self.preferences.tab_name.clone()
         };
-        let command = command_line(&plan.program, &plan.args);
         self.push_tab(t, title, command);
         Ok(())
     }
@@ -451,7 +429,29 @@ impl TerminalPanel {
         cwd: &Path,
         env: &[(String, String)],
     ) -> anyhow::Result<()> {
-        let t = Terminal::spawn_command(program, args, cwd, env, 120, 30)?;
+        let plan = rustpy_terminal::StartPlan {
+            program: program.to_string(),
+            args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+            env: env.to_vec(),
+            input: Vec::new(),
+        };
+        #[cfg(test)]
+        let gate = self.start_gate.take();
+        let t = Terminal::start(
+            program,
+            cwd,
+            120,
+            30,
+            rustpy_terminal::SCROLLBACK_LINES,
+            move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
+                Ok(plan)
+            },
+        );
         self.push_tab(t, title.to_string(), command_line(program, args));
         Ok(())
     }
@@ -494,6 +494,7 @@ impl TerminalPanel {
             last_generation: 0,
             selection: None,
             input_line: String::new(),
+            start_error: None,
         });
         self.active = self.tabs.len() - 1;
         self.want_focus = true;
@@ -545,7 +546,7 @@ impl TerminalPanel {
         self.want_focus = true;
     }
 
-    /// Whether any terminal produced output since the last frame.
+    /// Whether any terminal produced output, started or ended since the last frame.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         for t in &mut self.tabs {
@@ -553,6 +554,12 @@ impl TerminalPanel {
             if g != t.last_generation {
                 t.last_generation = g;
                 changed = true;
+                if t.start_error.is_none() {
+                    if let rustpy_terminal::StartState::Failed(error) = t.terminal.start_state() {
+                        log::error!("cannot open terminal: {error}");
+                        t.start_error = Some(error);
+                    }
+                }
                 if !t.renamed {
                     let title = t.terminal.metadata().title;
                     if !title.is_empty() {
@@ -566,7 +573,10 @@ impl TerminalPanel {
                 .tabs
                 .iter_mut()
                 .enumerate()
-                .filter_map(|(i, t)| (!t.terminal.is_alive()).then_some(i))
+                // A session that could not start stays to say why.
+                .filter_map(|(i, t)| {
+                    (!t.terminal.is_alive() && t.start_error.is_none()).then_some(i)
+                })
                 .collect::<Vec<_>>();
             for i in dead.into_iter().rev() {
                 self.close(i);
@@ -1200,11 +1210,30 @@ impl TerminalPanel {
         ui.allocate_rect(avail, Sense::hover());
         let resp = ui.interact(avail, id, Sense::click_and_drag());
         let accessible_title: String = tab.title.chars().take(160).collect();
+        // The shell starts on a worker: until it runs the tab says so.
+        let starting = tab.terminal.is_starting();
+        let start_error = tab
+            .start_error
+            .clone()
+            .or_else(|| match tab.terminal.start_state() {
+                rustpy_terminal::StartState::Failed(error) => Some(error),
+                _ => None,
+            });
+        let start_note = if starting {
+            Some(crate::i18n::tr_static("Starting…").to_string())
+        } else {
+            start_error
+                .as_ref()
+                .map(|error| format!("Cannot start session: {error}"))
+        };
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Other,
                 true,
-                format!("Terminal {accessible_title}"),
+                match &start_note {
+                    Some(note) => format!("Terminal {accessible_title}, {note}"),
+                    None => format!("Terminal {accessible_title}"),
+                },
             )
         });
         resp.ctx
@@ -1229,7 +1258,13 @@ impl TerminalPanel {
             && self.pending_paste.is_none()
             && !egui::Popup::is_any_open(ui.ctx())
         {
-            let status = tab.terminal.with_screen(|screen| {
+            let status = if let Some(note) = &start_note {
+                format!(
+                    "Terminal {}. {note}. Ctrl Alt F6 returns to tool controls.",
+                    tab.title
+                )
+            } else {
+                tab.terminal.with_screen(|screen| {
                 let (row, column) = screen.cursor_position();
                 let mut line = String::new();
                 let mut count = 0;
@@ -1250,7 +1285,8 @@ impl TerminalPanel {
                     if tab.has_selection() { "Selection active. " } else { "" },
                     if screen.scrollback() > 0 { "Viewing scrollback. " } else { "" },
                     line.trim_end())
-            });
+            })
+            };
             crate::a11y::announce(ui.ctx(), resp.id, &status);
         }
         if focused {
@@ -1874,7 +1910,19 @@ impl TerminalPanel {
             }
         }
         self.last_modifiers = ui.input(|i| i.modifiers);
-        if !tab.terminal.is_alive() {
+        if let Some(note) = &start_note {
+            painter.text(
+                avail.center(),
+                Align2::CENTER_CENTER,
+                note,
+                egui::FontId::proportional(13.0),
+                if starting {
+                    theme.text_dim
+                } else {
+                    theme.error
+                },
+            );
+        } else if !tab.terminal.is_alive() {
             painter.text(
                 avail.center(),
                 Align2::CENTER_CENTER,
@@ -2094,6 +2142,68 @@ mod tests {
     }
 }
 
+/// Runs on a terminal's worker: writes the shell-integration startup files
+/// under `integration` (or, for shells without them, types the integration
+/// in as the first input) and returns how to start the shell.
+fn prepare_shell(
+    plan: rustpy_terminal::session::Plan,
+    mut env: Vec<(String, String)>,
+    integrate: bool,
+    prefix: &str,
+    integration: &Path,
+) -> anyhow::Result<rustpy_terminal::StartPlan> {
+    let shell_name = Path::new(&plan.program)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let startup = if integrate {
+        activation_command(&shell_name, &env)
+    } else {
+        None
+    };
+    // Integration is injected through generated startup files where the shell
+    // supports it, so nothing is echoed; typed input is the fallback only.
+    let injected = if integrate {
+        match rustpy_terminal::integration::launch(
+            &plan.program,
+            &plan.args,
+            prefix,
+            startup.as_deref(),
+            integration,
+        ) {
+            Ok(launch) => launch,
+            Err(err) => {
+                log::warn!("terminal: cannot write shell integration files: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut args = plan.args;
+    if let Some(launch) = &injected {
+        args = launch.args.clone();
+        env.extend(launch.env.iter().cloned());
+    }
+    let mut input = Vec::new();
+    if integrate && injected.is_none() {
+        if let Some(command) = &startup {
+            input.extend_from_slice(format!("{command}\r").as_bytes());
+        }
+        if let Some(setup) = rustpy_terminal::integration::shell_setup(&plan.program, prefix) {
+            input.extend_from_slice(setup.as_bytes());
+        }
+    }
+    Ok(rustpy_terminal::StartPlan {
+        program: plan.program,
+        args,
+        cwd: plan.cwd,
+        env,
+        input,
+    })
+}
+
 /// `program args`, quoting arguments with spaces, for the chip tooltip.
 fn command_line(program: &str, args: &[String]) -> String {
     std::iter::once(program)
@@ -2174,7 +2284,12 @@ fn tab_chip(ui: &mut egui::Ui, theme: &UiTheme, tab: &TerminalTab, selected: boo
         format!("{}\n{}", tab.command, tab.title)
     };
     let select = select.on_hover_text(tooltip);
-    crate::a11y::tab(&select, &label, selected, false);
+    if tab.terminal.is_starting() {
+        let spoken = crate::i18n::tr_fmt("{name}, starting", &[("name", &label)]);
+        crate::a11y::tab(&select, &spoken, selected, false);
+    } else {
+        crate::a11y::tab(&select, &label, selected, false);
+    }
     let close_name = crate::i18n::tr_fmt("Close {name}", &[("name", &label)]);
     crate::a11y::button(&close, &close_name);
     let close = close.on_hover_text(close_name);
@@ -2549,6 +2664,188 @@ mod profile_end_to_end {
         for name in expected {
             assert!(exercised.contains(&name), "{name}: {exercised:?}");
         }
+    }
+}
+
+/// Opening a session returns at once: the startup files and the shell start
+/// on the terminal's worker, the tab says it is starting, input typed
+/// meanwhile reaches the shell in order, and a failed start says why.
+#[cfg(all(test, unix))]
+mod start_off_the_ui_thread {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait(what: &str, panel: &mut TerminalPanel, done: impl Fn(&TerminalPanel) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(panel) {
+            panel.poll();
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// One frame of the panel; the AccessKit labels it produced.
+    fn frame(panel: &mut TerminalPanel, ctx: &egui::Context, cwd: &Path) -> Vec<String> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                ..Default::default()
+            },
+            |ui| {
+                panel.ui(
+                    ui,
+                    &UiTheme::dark(),
+                    egui::FontId::monospace(13.0),
+                    cwd,
+                    &[],
+                )
+            },
+        );
+        output
+            .platform_output
+            .accesskit_update
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_session_starts_on_a_worker_and_queues_typed_input() {
+        let shell = ["/bin/bash", "/bin/sh"]
+            .into_iter()
+            .find(|shell| Path::new(shell).exists())
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let integration = root.path().join("integration");
+        let mut panel = TerminalPanel {
+            shell: Some(shell.into()),
+            ..Default::default()
+        };
+        panel.preferences.shell_integration = true;
+        let (release, gate) = std::sync::mpsc::channel();
+        panel.start_gate = Some(gate);
+        let (spawns, writes) = (
+            rustpy_terminal::pty_spawns_on_this_thread(),
+            rustpy_terminal::integration::file_writes_on_this_thread(),
+        );
+        panel
+            .open_with_integration(root.path(), &[], &integration)
+            .unwrap();
+        assert_eq!(
+            rustpy_terminal::pty_spawns_on_this_thread(),
+            spawns,
+            "the shell was not started on the calling thread"
+        );
+        assert_eq!(
+            rustpy_terminal::integration::file_writes_on_this_thread(),
+            writes,
+            "no startup file was written on the calling thread"
+        );
+        assert!(!integration.exists());
+        assert_eq!(panel.tab_count(), 1);
+        assert!(panel.tabs[0].terminal.is_starting());
+        // The tab says so, to a screen reader too.
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let labels = frame(&mut panel, &ctx, root.path());
+        assert!(
+            labels.iter().any(|label| label.contains("Starting…")),
+            "{labels:?}"
+        );
+        // Typed before the shell runs: delivered once it does, in order.
+        for line in ["echo ONE_$((40+2))", "echo TWO_$((50+3))"] {
+            panel.tabs[0].terminal.write(format!("{line}\r").as_bytes());
+        }
+        release.send(()).unwrap();
+        wait("the queued input", &mut panel, |panel| {
+            let screen = panel.tabs[0].terminal.contents();
+            screen
+                .find("ONE_42")
+                .zip(screen.find("TWO_53"))
+                .is_some_and(|(one, two)| one < two)
+        });
+        if shell.ends_with("bash") {
+            assert!(
+                integration.join("bash").join("rustpy.bashrc").exists(),
+                "the worker wrote the startup file"
+            );
+        }
+        let labels = frame(&mut panel, &ctx, root.path());
+        assert!(
+            !labels.iter().any(|label| label.contains("Starting…")),
+            "{labels:?}"
+        );
+        panel.tabs[0].terminal.write(b"exit\r");
+        wait("the shell to exit", &mut panel, |panel| {
+            panel.tabs.is_empty() || !panel.tabs[0].terminal.is_alive()
+        });
+    }
+
+    /// Closing a tab whose shell is still starting starts no shell.
+    #[test]
+    fn closing_a_starting_session_leaves_no_process() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("ran");
+        let mut panel = TerminalPanel::default();
+        let (release, gate) = std::sync::mpsc::channel();
+        panel.start_gate = Some(gate);
+        panel
+            .open_command(
+                "t",
+                "/bin/sh",
+                &["-c".into(), format!("touch '{}'", marker.display())],
+                root.path(),
+                &[],
+            )
+            .unwrap();
+        assert!(panel.tabs[0].terminal.is_starting());
+        panel.close(0);
+        assert_eq!(panel.tab_count(), 0);
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while rustpy_terminal::poll_retiring_terminals()
+            .iter()
+            .any(|stamp| stamp.starts_with("cancelled") || stamp.starts_with("starting"))
+        {
+            assert!(Instant::now() < deadline, "the cancelled start never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!marker.exists(), "the program never ran");
+    }
+
+    /// A shell that cannot be started leaves its tab saying why (and the
+    /// empty panel does not try again on every frame).
+    #[test]
+    fn a_failed_start_shows_the_error_in_its_tab() {
+        let root = tempfile::tempdir().unwrap();
+        let mut panel = TerminalPanel {
+            shell: Some("/nonexistent/rustpy-shell".into()),
+            ..Default::default()
+        };
+        panel.preferences.close_on_exit = true;
+        panel.open(root.path(), &[]).unwrap();
+        wait("the failed start", &mut panel, |panel| {
+            panel.tabs[0].start_error.is_some()
+        });
+        assert_eq!(panel.tab_count(), 1, "the failed tab stays");
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let labels = frame(&mut panel, &ctx, root.path());
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Cannot start session")),
+            "{labels:?}"
+        );
+        assert_eq!(panel.tab_count(), 1, "no new shell was started");
     }
 }
 

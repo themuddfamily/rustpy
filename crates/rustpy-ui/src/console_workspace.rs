@@ -5,6 +5,8 @@ pub struct ConsoleWorkspace {
     tabs: Vec<(String, PythonConsole)>,
     active: usize,
     next: usize,
+    /// Wakes the user interface when a console has new events.
+    waker: Option<rustpy_console::Waker>,
 }
 impl Default for ConsoleWorkspace {
     fn default() -> Self {
@@ -12,6 +14,7 @@ impl Default for ConsoleWorkspace {
             tabs: vec![("Console 1".into(), PythonConsole::default())],
             active: 0,
             next: 2,
+            waker: None,
         }
     }
 }
@@ -49,9 +52,32 @@ impl ConsoleWorkspace {
             false
         }
     }
+    /// Wakes the user interface from the consoles' threads when they have
+    /// events (and when one finished starting), for these consoles and later ones.
+    pub fn set_waker(&mut self, waker: rustpy_console::Waker) {
+        for (_, console) in &mut self.tabs {
+            console.set_waker(waker.clone());
+        }
+        self.waker = Some(waker);
+    }
+    pub fn has_waker(&self) -> bool {
+        self.waker.is_some()
+    }
+    fn console(&self) -> PythonConsole {
+        let mut console = PythonConsole::default();
+        if let Some(waker) = &self.waker {
+            console.set_waker(waker.clone());
+        }
+        console
+    }
+    /// Whether a console waits for its process to be seen exiting (which no
+    /// event announces): the caller polls again shortly.
+    pub fn awaiting_exit(&self) -> bool {
+        self.tabs.iter().any(|(_, console)| console.awaiting_exit())
+    }
     pub fn add(&mut self, label: &str) {
-        self.tabs
-            .push((format!("{label} {}", self.next), PythonConsole::default()));
+        let console = self.console();
+        self.tabs.push((format!("{label} {}", self.next), console));
         self.next += 1;
         self.active = self.tabs.len() - 1;
     }
@@ -154,7 +180,7 @@ impl ConsoleWorkspace {
             self.tabs.remove(self.active);
             self.active = self.active.min(self.tabs.len() - 1);
         } else {
-            self.tabs[0].1 = PythonConsole::default();
+            self.tabs[0].1 = self.console();
         }
     }
     pub(crate) fn configuration_stop_items(&self) -> Vec<crate::run_anything::StopItem> {

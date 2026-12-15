@@ -323,7 +323,18 @@ unset RUSTPY_USER_ZDOTDIR
 if [ -n "$RUSTPY_STARTUP" ]; then eval "$RUSTPY_STARTUP"; fi
 unset RUSTPY_STARTUP
 "#;
+thread_local! {
+    /// Integration files checked or written on this thread.
+    static FILE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// How many integration startup files the calling thread checked or wrote: a
+/// user interface checks with it that opening a terminal touched none there.
+#[doc(hidden)]
+pub fn file_writes_on_this_thread() -> usize {
+    FILE_WRITES.with(std::cell::Cell::get)
+}
 fn write_if_changed(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    FILE_WRITES.with(|n| n.set(n.get() + 1));
     if std::fs::read_to_string(path).ok().as_deref() != Some(content) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

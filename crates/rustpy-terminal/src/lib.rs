@@ -385,18 +385,265 @@ pub fn poll_retiring_terminals() -> Vec<String> {
     pending
 }
 
+thread_local! {
+    /// PTYs spawned on this thread (see [`pty_spawns_on_this_thread`]).
+    static PTY_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many PTYs (processes) were spawned on the calling thread: a user
+/// interface checks with it that opening a terminal started none there.
+#[doc(hidden)]
+pub fn pty_spawns_on_this_thread() -> usize {
+    PTY_SPAWNS.with(std::cell::Cell::get)
+}
+
+/// What a terminal started by [`Terminal::start`] runs, prepared on its worker.
+#[derive(Clone, Debug, Default)]
+pub struct StartPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: std::path::PathBuf,
+    pub env: Vec<(String, String)>,
+    /// Bytes sent to the program first, before anything typed while it started.
+    pub input: Vec<u8>,
+}
+
+/// Whether a terminal's program runs yet (see [`Terminal::start`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartState {
+    /// Its start runs on a worker; input is queued until it runs.
+    Starting,
+    Running,
+    /// It could not be started (or the start was cancelled).
+    Failed(String),
+}
+
+/// The connection to the program: none while it starts (input is queued),
+/// its PTY while it runs.
+enum Link {
+    Starting {
+        queued: Vec<u8>,
+        size: (u16, u16),
+    },
+    Running {
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+        pid: Option<u32>,
+    },
+    Failed(String),
+}
+
+/// The state a terminal shares with its worker, reader and waiter threads.
+#[derive(Clone)]
+struct Shared {
+    retirement: Arc<Retirement>,
+    tracker: Arc<Mutex<integration::Tracker>>,
+    drain_gate: Arc<DrainGate>,
+    parser: Arc<Mutex<vt100::Parser>>,
+    link: Arc<Mutex<Link>>,
+    exited: Arc<AtomicBool>,
+    generation: Arc<Generation>,
+}
+
+/// A started program: what its waiter supervises until it retired.
+struct Connected {
+    owner: rustpy_run::pty_owner::PtyOwner,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    reader: std::thread::JoinHandle<()>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+}
+
+impl Shared {
+    fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
+        Self {
+            retirement: Arc::new(Retirement {
+                stop: AtomicBool::new(false),
+                complete: AtomicBool::new(false),
+                stamp: Mutex::new("starting".into()),
+            }),
+            tracker: Arc::new(Mutex::new(integration::Tracker::default())),
+            drain_gate: Arc::new(DrainGate::default()),
+            parser: Arc::new(Mutex::new(vt100::Parser::new(rows, cols, scrollback))),
+            link: Arc::new(Mutex::new(Link::Starting {
+                queued: Vec::new(),
+                size: (cols, rows),
+            })),
+            exited: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(Generation::default()),
+        }
+    }
+
+    /// The start failed or was cancelled: nothing runs, the terminal is finished.
+    fn fail(&self, message: String) {
+        *self.link.lock() = Link::Failed(message);
+        self.exited.store(true, Ordering::Release);
+        self.retirement.complete.store(true, Ordering::Release);
+        self.generation.bump();
+    }
+
+    /// Spawns the program on a PTY of the terminal's current size and its
+    /// reader thread, then sends it `plan.input` and the queued input in order.
+    fn connect(&self, plan: &StartPlan) -> anyhow::Result<Connected> {
+        let (cols, rows) = match &*self.link.lock() {
+            Link::Starting { size, .. } => *size,
+            _ => anyhow::bail!("the terminal is not starting"),
+        };
+        PTY_SPAWNS.with(|n| n.set(n.get() + 1));
+        let parts = rustpy_run::pty_owner::OwnedPty::spawn(
+            &plan.program,
+            &plan.args,
+            &plan.cwd,
+            &plan.env,
+            PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        )?;
+        let owner = parts.owner;
+        let child = parts.child;
+        let pid = child.process_id();
+        let mut reader = parts.reader;
+        let writer = Arc::new(Mutex::new(parts.writer));
+        let master = Arc::new(Mutex::new(parts.master));
+        *self.retirement.stamp.lock() = owner.stamp();
+        let reader_thread = {
+            let drain_gate = self.drain_gate.clone();
+            let parser = self.parser.clone();
+            let tracker = self.tracker.clone();
+            let exited = self.exited.clone();
+            let generation = self.generation.clone();
+            let replies = writer.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let mut held = Vec::new();
+                let output = |bytes: &[u8]| {
+                    tracker.lock().process(bytes);
+                    parser.lock().process(bytes);
+                };
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::BrokenPipe
+                                // Unix PTY masters report EIO after the last slave closes.
+                                || cfg!(unix) && error.raw_os_error() == Some(5) =>
+                        {
+                            break
+                        }
+                        Err(_) => return,
+                        Ok(n) => {
+                            for (bytes, query) in split_queries(&mut held, &buf[..n]) {
+                                output(&bytes);
+                                if let Some(query) = query {
+                                    // Answer after the preceding output, as a terminal would.
+                                    let reply = query.reply(parser.lock().screen());
+                                    let mut writer = replies.lock();
+                                    let _ = writer.write_all(reply.as_bytes());
+                                    let _ = writer.flush();
+                                }
+                            }
+                            generation.bump();
+                        }
+                    }
+                }
+                drain_gate.wait_released();
+                output(&std::mem::take(&mut held));
+                exited.store(true, Ordering::Release);
+                generation.bump();
+            })
+        };
+        {
+            // Under the link's lock, so input typed meanwhile cannot overtake it.
+            let mut link = self.link.lock();
+            let (queued, size) = match std::mem::replace(
+                &mut *link,
+                Link::Running {
+                    writer: writer.clone(),
+                    master: master.clone(),
+                    pid,
+                },
+            ) {
+                Link::Starting { queued, size } => (queued, size),
+                _ => (Vec::new(), (cols, rows)),
+            };
+            if size != (cols, rows) {
+                let _ = master.lock().resize(PtySize {
+                    rows: size.1,
+                    cols: size.0,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+            }
+            let mut writer = writer.lock();
+            for bytes in [&plan.input, &queued] {
+                if !bytes.is_empty() {
+                    let _ = writer.write_all(bytes);
+                }
+            }
+            let _ = writer.flush();
+        }
+        self.generation.bump();
+        Ok(Connected {
+            owner,
+            child,
+            reader: reader_thread,
+            master,
+        })
+    }
+
+    /// Polls the program until it exited (stopping it once asked to) and its
+    /// output was drained.
+    fn supervise(&self, connected: Connected) {
+        let Connected {
+            owner,
+            mut child,
+            reader,
+            master,
+        } = connected;
+        let state = &self.retirement;
+        let mut reaped = false;
+        loop {
+            if state.stop.load(Ordering::Acquire) {
+                owner.request_stop();
+            }
+            if !reaped {
+                match owner.poll(child.as_mut()) {
+                    Ok(Some(_)) => reaped = true,
+                    Ok(None) => {}
+                    Err(_) => owner.request_stop(),
+                }
+                *state.stamp.lock() = owner.stamp();
+            }
+            if reaped && reader.is_finished() {
+                // Both physical retirement and pipe consumption precede
+                // completion. A reader panic cannot falsely acknowledge drain.
+                if reader.join().is_err() || !self.exited.load(Ordering::Acquire) {
+                    state.stamp.lock().push_str(":reader-drain-error=true");
+                    return;
+                }
+                drop(master);
+                state.complete.store(true, Ordering::Release);
+                self.generation.bump();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 /// A terminal session whose PTY retirement is supervised off the UI thread.
 pub struct Terminal {
     pub scrollback_limit: usize,
     waiter: Option<std::thread::JoinHandle<()>>,
     retirement: Arc<Retirement>,
-    pid: Option<u32>,
     tracker: Arc<Mutex<integration::Tracker>>,
     drain_gate: Arc<DrainGate>,
     pub cwd: std::path::PathBuf,
     parser: Arc<Mutex<vt100::Parser>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    link: Arc<Mutex<Link>>,
     exited: Arc<AtomicBool>,
     pub cols: u16,
     pub rows: u16,
@@ -453,6 +700,34 @@ impl Terminal {
         Self::spawn_configured(program, args, cwd, env, cols, rows, SCROLLBACK_LINES)
     }
 
+    fn with_shared(
+        shared: &Shared,
+        shell: String,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        scrollback: usize,
+        waiter: std::thread::JoinHandle<()>,
+    ) -> Terminal {
+        Terminal {
+            scrollback_limit: scrollback,
+            waiter: Some(waiter),
+            retirement: shared.retirement.clone(),
+            tracker: shared.tracker.clone(),
+            drain_gate: shared.drain_gate.clone(),
+            cwd: cwd.to_path_buf(),
+            parser: shared.parser.clone(),
+            link: shared.link.clone(),
+            exited: shared.exited.clone(),
+            cols,
+            rows,
+            shell,
+            generation: shared.generation.clone(),
+        }
+    }
+
+    /// Spawns `program` on the calling thread (see [`Self::start`] for a
+    /// start that does not wait for it).
     pub fn spawn_configured(
         program: &str,
         args: &[String],
@@ -463,138 +738,93 @@ impl Terminal {
         scrollback: usize,
     ) -> anyhow::Result<Terminal> {
         anyhow::ensure!(cols > 0 && rows > 0, "Terminal dimensions must be positive");
-        let shell = program.to_string();
-        let parts = rustpy_run::pty_owner::OwnedPty::spawn(
-            program,
-            args,
-            cwd,
-            env,
-            PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            },
-        )?;
-        let owner = parts.owner;
-        let mut child = parts.child;
-        let pid = child.process_id();
-        let mut reader = parts.reader;
-        let writer = Arc::new(Mutex::new(parts.writer));
-        let master = Arc::new(Mutex::new(parts.master));
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(
-            rows,
-            cols,
-            scrollback.clamp(100, 1_000_000),
-        )));
-        let tracker = Arc::new(Mutex::new(integration::Tracker::default()));
-        let exited = Arc::new(AtomicBool::new(false));
-        let generation = Arc::new(Generation::default());
-        let drain_gate = Arc::new(DrainGate::default());
-        let reader_thread = {
-            let drain_gate = drain_gate.clone();
-            let parser = parser.clone();
-            let tracker = tracker.clone();
-            let exited = exited.clone();
-            let generation = generation.clone();
-            let replies = writer.clone();
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                let mut held = Vec::new();
-                let output = |bytes: &[u8]| {
-                    tracker.lock().process(bytes);
-                    parser.lock().process(bytes);
-                };
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::BrokenPipe
-                                // Unix PTY masters report EIO after the last slave closes.
-                                || cfg!(unix) && error.raw_os_error() == Some(5) =>
-                        {
-                            break
-                        }
-                        Err(_) => return,
-                        Ok(n) => {
-                            for (bytes, query) in split_queries(&mut held, &buf[..n]) {
-                                output(&bytes);
-                                if let Some(query) = query {
-                                    // Answer after the preceding output, as a terminal would.
-                                    let reply = query.reply(parser.lock().screen());
-                                    let mut writer = replies.lock();
-                                    let _ = writer.write_all(reply.as_bytes());
-                                    let _ = writer.flush();
-                                }
-                            }
-                            generation.bump();
-                        }
-                    }
-                }
-                drain_gate.wait_released();
-                output(&std::mem::take(&mut held));
-                exited.store(true, Ordering::Release);
-                generation.bump();
-            })
-        };
-        let retirement = Arc::new(Retirement {
-            stop: AtomicBool::new(false),
-            complete: AtomicBool::new(false),
-            stamp: Mutex::new(owner.stamp()),
-        });
-        let waiter = {
-            let state = retirement.clone();
-            let master = master.clone();
-            let drained = exited.clone();
-            let generation = generation.clone();
-            std::thread::spawn(move || {
-                let mut reaped = false;
-                loop {
-                    if state.stop.load(Ordering::Acquire) {
-                        owner.request_stop();
-                    }
-                    if !reaped {
-                        match owner.poll(child.as_mut()) {
-                            Ok(Some(_)) => reaped = true,
-                            Ok(None) => {}
-                            Err(_) => owner.request_stop(),
-                        }
-                        *state.stamp.lock() = owner.stamp();
-                    }
-                    if reaped && reader_thread.is_finished() {
-                        // Both physical retirement and pipe consumption precede
-                        // completion. A reader panic cannot falsely acknowledge drain.
-                        if reader_thread.join().is_err() || !drained.load(Ordering::Acquire) {
-                            state.stamp.lock().push_str(":reader-drain-error=true");
-                            return;
-                        }
-                        drop(master);
-                        state.complete.store(true, Ordering::Release);
-                        generation.bump();
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            })
-        };
-        Ok(Terminal {
-            scrollback_limit: scrollback.clamp(100, 1_000_000),
-            waiter: Some(waiter),
-            retirement,
-            pid,
-            tracker,
-            drain_gate,
+        let scrollback = scrollback.clamp(100, 1_000_000);
+        let shared = Shared::new(cols, rows, scrollback);
+        let plan = StartPlan {
+            program: program.to_string(),
+            args: args.to_vec(),
             cwd: cwd.to_path_buf(),
-            parser,
-            writer,
-            master,
-            exited,
+            env: env.to_vec(),
+            input: Vec::new(),
+        };
+        let connected = shared.connect(&plan)?;
+        let waiter = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.supervise(connected))
+        };
+        Ok(Self::with_shared(
+            &shared,
+            program.to_string(),
+            cwd,
             cols,
             rows,
-            shell,
-            generation,
-        })
+            scrollback,
+            waiter,
+        ))
+    }
+
+    /// Returns at once with a terminal that is starting: `prepare` (e.g.
+    /// writing startup files) and the spawn run on a worker, which then
+    /// supervises the program as [`Self::spawn_configured`]'s waiter does.
+    /// Input written meanwhile is queued and sent, in order, after
+    /// `StartPlan::input`; a terminal killed or dropped before its program
+    /// was spawned spawns none. A failed start ends the terminal with
+    /// [`StartState::Failed`]. `shell` names the program until it runs.
+    pub fn start(
+        shell: &str,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        scrollback: usize,
+        prepare: impl FnOnce() -> anyhow::Result<StartPlan> + Send + 'static,
+    ) -> Terminal {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        let scrollback = scrollback.clamp(100, 1_000_000);
+        let shared = Shared::new(cols, rows, scrollback);
+        let waiter = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("terminal start".into())
+                .spawn(move || {
+                    let cancelled = || shared.retirement.stop.load(Ordering::Acquire);
+                    let plan = match prepare() {
+                        Ok(plan) => plan,
+                        Err(error) => return shared.fail(error.to_string()),
+                    };
+                    if cancelled() {
+                        *shared.retirement.stamp.lock() = "cancelled".into();
+                        return shared.fail("cancelled".into());
+                    }
+                    match shared.connect(&plan) {
+                        Ok(connected) => shared.supervise(connected),
+                        Err(error) => shared.fail(error.to_string()),
+                    }
+                })
+                .expect("terminal start thread")
+        };
+        Self::with_shared(
+            &shared,
+            shell.to_string(),
+            cwd,
+            cols,
+            rows,
+            scrollback,
+            waiter,
+        )
+    }
+
+    /// Whether the program runs yet, or why it could not be started.
+    pub fn start_state(&self) -> StartState {
+        match &*self.link.lock() {
+            Link::Starting { .. } => StartState::Starting,
+            Link::Running { .. } => StartState::Running,
+            Link::Failed(message) => StartState::Failed(message.clone()),
+        }
+    }
+
+    /// Whether the program is still being started (see [`Self::start`]).
+    pub fn is_starting(&self) -> bool {
+        matches!(&*self.link.lock(), Link::Starting { .. })
     }
 
     pub fn generation(&self) -> u64 {
@@ -650,12 +880,23 @@ impl Terminal {
         screen.set_scrollback(hist.saturating_sub(position.line));
     }
     pub fn process_id(&self) -> Option<u32> {
-        self.pid
+        match &*self.link.lock() {
+            Link::Running { pid, .. } => *pid,
+            _ => None,
+        }
     }
 
-    /// Sends raw bytes to the shell.
+    /// Sends raw bytes to the shell; while it starts they are queued.
     pub fn write(&mut self, bytes: &[u8]) {
-        let mut writer = self.writer.lock();
+        let writer = match &mut *self.link.lock() {
+            Link::Starting { queued, .. } => {
+                queued.extend_from_slice(bytes);
+                return;
+            }
+            Link::Running { writer, .. } => writer.clone(),
+            Link::Failed(_) => return,
+        };
+        let mut writer = writer.lock();
         let _ = writer.write_all(bytes);
         let _ = writer.flush();
     }
@@ -720,7 +961,16 @@ impl Terminal {
         self.cols = cols;
         self.rows = rows;
         self.parser.lock().screen_mut().set_size(rows, cols);
-        let _ = self.master.lock().resize(PtySize {
+        let master = match &mut *self.link.lock() {
+            Link::Starting { size, .. } => {
+                // The worker sizes the PTY once it exists.
+                *size = (cols, rows);
+                return;
+            }
+            Link::Running { master, .. } => master.clone(),
+            Link::Failed(_) => return,
+        };
+        let _ = master.lock().resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
@@ -763,11 +1013,16 @@ impl Terminal {
     /// line editors (readline, zle, fish, PSReadLine) do while they wait for a
     /// command. Input typed before that is handled by the kernel's cooked mode
     /// instead: echoed, and with Enter turned into a line feed. `None` where
-    /// the PTY has no terminal attributes (Windows ConPTY).
+    /// the PTY has no terminal attributes (Windows ConPTY), and while the
+    /// program is not running.
     pub fn reads_raw_input(&self) -> Option<bool> {
         #[cfg(unix)]
         {
-            let fd = self.master.lock().as_raw_fd()?;
+            let master = match &*self.link.lock() {
+                Link::Running { master, .. } => master.clone(),
+                _ => return None,
+            };
+            let fd = master.lock().as_raw_fd()?;
             // SAFETY: tcgetattr only writes the termios it is given.
             let mut attributes: libc::termios = unsafe { std::mem::zeroed() };
             if unsafe { libc::tcgetattr(fd, &mut attributes) } != 0 {
@@ -790,7 +1045,7 @@ impl Terminal {
         ReaderDrainHold(self.drain_gate.clone())
     }
 
-    pub fn is_alive(&mut self) -> bool {
+    pub fn is_alive(&self) -> bool {
         !self.retirement.complete.load(Ordering::Acquire)
     }
 
@@ -1076,7 +1331,7 @@ mod workspace_regressions {
     #[test]
     fn exited_shell_finishes_with_its_reader_drained() {
         #[cfg(unix)]
-        let mut terminal = Terminal::spawn_command(
+        let terminal = Terminal::spawn_command(
             "/bin/sh",
             &["-c".into(), "echo DONE:ready".into()],
             Path::new("/"),
@@ -1339,5 +1594,152 @@ mod search_regressions {
         let results = find_buffer(parser.screen_mut(), "deXYZ");
         assert_eq!(results, vec![BufferPos::new(1, 3)]);
         assert_eq!(parser.screen().scrollback(), saved);
+    }
+}
+#[cfg(all(test, unix))]
+mod start_off_the_calling_thread {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A start whose preparation waits until the returned sender is used.
+    fn gated(
+        plan: StartPlan,
+    ) -> (
+        Terminal,
+        std::sync::mpsc::Sender<()>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let prepared = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = prepared.clone();
+        let terminal = Terminal::start("sh", Path::new("/"), 80, 10, 1000, move || {
+            let _ = gate.recv();
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(plan)
+        });
+        (terminal, release, prepared)
+    }
+
+    fn reading_shell(input: &[u8]) -> StartPlan {
+        StartPlan {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "read a; read b; read c; echo \"GOT:$a|$b|$c\"; sleep 5".into(),
+            ],
+            cwd: "/".into(),
+            env: Vec::new(),
+            input: input.to_vec(),
+        }
+    }
+
+    /// Opening returns before anything is spawned on the calling thread; input
+    /// typed while the program starts reaches it after the startup input, in
+    /// the order it was typed, and the waker hears that the program runs.
+    #[test]
+    fn input_typed_while_starting_is_delivered_in_order() {
+        let spawned = pty_spawns_on_this_thread();
+        let (mut terminal, release, _) = gated(reading_shell(b"first\n"));
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = woken.clone();
+        terminal.set_waker(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(terminal.start_state(), StartState::Starting);
+        assert!(terminal.is_alive());
+        assert_eq!(terminal.process_id(), None);
+        terminal.write(b"second\n");
+        terminal.resize(60, 12);
+        terminal.write(b"third\n");
+        release.send(()).unwrap();
+        wait("the program", || {
+            terminal.contents().contains("GOT:first|second|third")
+        });
+        assert_eq!(terminal.start_state(), StartState::Running);
+        assert!(terminal.process_id().is_some());
+        assert!(woken.load(Ordering::SeqCst) > 0, "the start woke the UI");
+        assert_eq!(
+            pty_spawns_on_this_thread(),
+            spawned,
+            "nothing was spawned on the calling thread"
+        );
+        terminal.kill();
+        wait("the stopped program", || !terminal.is_alive());
+    }
+
+    /// A terminal closed (killed or dropped) while it starts never spawns its
+    /// program, and its worker finishes.
+    #[test]
+    fn closing_a_starting_terminal_starts_no_process() {
+        for dropped in [false, true] {
+            let marker = std::env::temp_dir().join(format!(
+                "rustpy-terminal-cancel-{}-{dropped}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&marker);
+            let (mut terminal, release, prepared) = gated(StartPlan {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), format!("touch '{}'", marker.display())],
+                cwd: "/".into(),
+                ..Default::default()
+            });
+            let state = terminal.retirement.clone();
+            if dropped {
+                drop(terminal);
+                release.send(()).unwrap();
+                wait("the cancelled start", || {
+                    poll_retiring_terminals();
+                    state.complete.load(Ordering::Acquire)
+                });
+            } else {
+                terminal.kill();
+                release.send(()).unwrap();
+                wait("the cancelled start", || !terminal.is_alive());
+                assert_eq!(
+                    terminal.start_state(),
+                    StartState::Failed("cancelled".into())
+                );
+                assert_eq!(terminal.process_id(), None);
+            }
+            assert_eq!(prepared.load(Ordering::SeqCst), 1);
+            assert_eq!(*state.stamp.lock(), "cancelled", "no process was owned");
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!marker.exists(), "the program never ran");
+        }
+        poll_retiring_terminals();
+    }
+
+    /// A program that cannot be started, or a preparation that fails, ends
+    /// the terminal with the reason.
+    #[test]
+    fn a_failed_start_reports_why() {
+        let mut terminal = Terminal::start("nothing", Path::new("/"), 80, 10, 1000, || {
+            Ok(StartPlan {
+                program: "/nonexistent/rustpy-terminal-program".into(),
+                cwd: "/".into(),
+                ..Default::default()
+            })
+        });
+        terminal.write(b"lost\n");
+        wait("the failed start", || !terminal.is_alive());
+        assert!(
+            matches!(terminal.start_state(), StartState::Failed(message) if !message.is_empty())
+        );
+        let terminal = Terminal::start("nothing", Path::new("/"), 80, 10, 1000, || {
+            anyhow::bail!("no startup files")
+        });
+        wait("the failed preparation", || !terminal.is_alive());
+        assert_eq!(
+            terminal.start_state(),
+            StartState::Failed("no startup files".into())
+        );
     }
 }

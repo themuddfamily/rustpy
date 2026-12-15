@@ -735,3 +735,124 @@ fn go_to_symbol_without_a_project_index_scans_the_project_on_a_worker() {
         "the scan found the project's symbols"
     );
 }
+
+/// Opening the Terminal and the Python Console tool windows starts no
+/// process and writes no startup file on the UI thread (the shell start took
+/// 10-31 ms of the opening frame here, more under ConPTY): the terminal tab
+/// shows at once while its shell starts on a worker.
+#[test]
+fn opening_the_terminal_and_console_starts_no_process_on_the_ui_thread() {
+    // Terminal sessions retire process-wide (see `in_own_process`).
+    if rustpy_ui_base::test_support::in_own_process(
+        "app::popup_frame_timing_tests::opening_the_terminal_and_console_starts_no_process_on_the_ui_thread",
+    ) {
+        return;
+    }
+    let mut h = Harness::new(12, false);
+    let (spawns, writes, consoles) = (
+        rustpy_terminal::pty_spawns_on_this_thread(),
+        rustpy_terminal::integration::file_writes_on_this_thread(),
+        rustpy_console::starts_on_this_thread(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    h.action(Action::ToggleTerminal);
+    // The window waits for the interpreter's discovery, then opens a session.
+    let mut opening = Duration::ZERO;
+    while h.app.terminal_panel.tab_count() == 0 {
+        assert!(Instant::now() < deadline, "no session tab was opened");
+        std::thread::sleep(Duration::from_millis(10));
+        opening = h.frame(vec![]);
+    }
+    eprintln!("the frame that opened the session: {opening:?}");
+    assert_eq!(rustpy_terminal::pty_spawns_on_this_thread(), spawns);
+    assert_eq!(
+        rustpy_terminal::integration::file_writes_on_this_thread(),
+        writes
+    );
+    while h.app.terminal_panel.tabs[0].terminal.is_starting() {
+        assert!(Instant::now() < deadline, "the shell never started");
+        std::thread::sleep(Duration::from_millis(10));
+        h.frame(vec![]);
+    }
+    h.action(Action::TogglePythonConsole);
+    while !(h.app.py_console.is_running() || h.app.py_console.start_error().is_some()) {
+        assert!(Instant::now() < deadline, "the console was never started");
+        std::thread::sleep(Duration::from_millis(10));
+        h.frame(vec![]);
+    }
+    assert_eq!(
+        rustpy_console::starts_on_this_thread(),
+        consoles,
+        "the console's interpreter started on a worker"
+    );
+    h.app.terminate_processes();
+}
+
+/// The first lookup of a session waited (up to the 30 ms grace, in the
+/// opening frame) for what the completion engine initialises on first use.
+/// An idle IDE with a current Python editor runs one throwaway lookup on a
+/// worker instead, once per analysis world, and lays out the lookup's fonts.
+#[test]
+fn completion_is_warmed_on_a_worker_once_per_analysis() {
+    let mut h = Harness::new(12, false);
+    let world = super::completion_worker::world(&h.app.project.as_ref().unwrap().analysis);
+    assert_eq!(
+        h.app.completion_worker.warmed(),
+        (world, true),
+        "the idle IDE warmed completion"
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while h.app.completion_worker.warming() {
+        assert!(Instant::now() < deadline, "the warm-up never ended");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(vec![]);
+    }
+    // Once per world: idle frames start no other warm-up for it (the project
+    // may replace its analysis meanwhile, e.g. once its interpreter is found;
+    // that one is warmed too).
+    loop {
+        h.idle(5);
+        let world = super::completion_worker::world(&h.app.project.as_ref().unwrap().analysis);
+        if !h.app.completion_worker.warming() {
+            assert_eq!(h.app.completion_worker.warmed(), (world, true));
+            h.idle(5);
+            if !h.app.completion_worker.warming() {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the warm-up never settled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The first analysis of an editor built the spelling dictionary in a frame
+/// (15 ms in a debug build, whatever input that frame carried, such as the
+/// first Alt+F). A worker builds it once the project is open.
+#[test]
+fn the_spelling_dictionary_is_built_on_a_worker() {
+    // The dictionary is process-wide: a fresh process has none yet.
+    if rustpy_ui_base::test_support::in_own_process(
+        "app::popup_frame_timing_tests::the_spelling_dictionary_is_built_on_a_worker",
+    ) {
+        return;
+    }
+    let mut h = Harness::new(12, false);
+    assert!(h.app.settings.inspections.spelling);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !super::spell_dictionary_built() {
+        assert!(Instant::now() < deadline, "no worker built the dictionary");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The editor's analysis (which uses the dictionary) has been requested.
+    let i = h.app.active.unwrap();
+    while h.app.tabs[i].state.semantic_version.is_none() {
+        assert!(Instant::now() < deadline, "the editor was never analysed");
+        std::thread::sleep(Duration::from_millis(5));
+        h.frame(vec![]);
+    }
+    assert_eq!(
+        super::SPELL_BUILDS.with(std::cell::Cell::get),
+        0,
+        "the UI thread built no spelling dictionary"
+    );
+}

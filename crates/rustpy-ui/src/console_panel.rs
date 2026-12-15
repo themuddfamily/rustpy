@@ -80,6 +80,8 @@ pub struct PythonConsole {
     /// Captured table JSON from "View as table" (consumed by the app).
     pub table_json: Option<(String, String)>,
     pub table_request: Option<String>,
+    /// Wakes the user interface when the session has events.
+    waker: Option<rustpy_console::Waker>,
 }
 
 impl Default for PythonConsole {
@@ -135,6 +137,7 @@ impl Default for PythonConsole {
             start_requested: false,
             table_json: None,
             table_request: None,
+            waker: None,
         }
     }
 }
@@ -254,6 +257,19 @@ impl PythonConsole {
         self.session.as_ref().is_some_and(|s| s.is_running())
     }
 
+    /// Wakes the user interface (from the session's threads) when events arrive.
+    pub fn set_waker(&mut self, waker: rustpy_console::Waker) {
+        if let Some(session) = &self.session {
+            session.set_waker(waker.clone());
+        }
+        self.waker = Some(waker);
+    }
+
+    /// The process closed its output and is about to be seen exiting.
+    pub fn awaiting_exit(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.awaiting_exit())
+    }
+
     pub fn request_focus(&mut self) {
         self.want_focus = true;
     }
@@ -348,26 +364,26 @@ impl PythonConsole {
             })
             .into(),
         ));
-        match ConsoleSession::start_with_launch_options(
+        // The helper's scripts are written and the interpreter started on a
+        // worker; requests made meanwhile are sent once it runs, and a failed
+        // start arrives as an event (see `poll`).
+        let mut s = ConsoleSession::start_in_background(
             interpreter,
             cwd,
             &scientific_environment,
             &startup,
             inherit_environment,
             interpreter_options,
-        ) {
-            Ok(mut s) => {
-                s.use_ipython(self.preferences.use_ipython);
-                s.set_scientific_capture(self.scientific_capture, self.scientific_interactive);
-                self.lines.push(Line::System(format!(
-                    "Python console: {}",
-                    interpreter.display()
-                )));
-                self.process_epoch = crate::app::window_lifecycle::next_process_owner();
-                self.session = Some(s);
-            }
-            Err(e) => self.error = Some(format!("Cannot start the console: {e}")),
-        }
+            self.waker.clone(),
+        );
+        s.use_ipython(self.preferences.use_ipython);
+        s.set_scientific_capture(self.scientific_capture, self.scientific_interactive);
+        self.lines.push(Line::System(format!(
+            "Python console: {}",
+            interpreter.display()
+        )));
+        self.process_epoch = crate::app::window_lifecycle::next_process_owner();
+        self.session = Some(s);
     }
 
     pub fn stop(&mut self) {
@@ -545,6 +561,7 @@ impl PythonConsole {
             return false;
         }
         let mut vars_needed = false;
+        let mut start_failed = false;
         for ev in events {
             match ev {
                 ConsoleEvent::Debugger {
@@ -692,13 +709,21 @@ impl PythonConsole {
                 ConsoleEvent::Failed(e) => {
                     self.scientific_debug_code = None;
                     self.debugger_endpoint = None;
-                    self.error = Some(e);
+                    // A start that failed leaves no session (Rerun asks for a new one).
+                    start_failed |= !s.is_running();
+                    self.error = Some(if s.is_running() {
+                        e
+                    } else {
+                        format!("Cannot start the console: {e}")
+                    });
                     self.pending_exec = None;
                     self.typed.clear();
                 }
             }
         }
-        if vars_needed {
+        if start_failed {
+            self.session = None;
+        } else if vars_needed {
             s.request_vars();
         }
         self.trim_output_preferences();
@@ -1294,9 +1319,11 @@ impl PythonConsole {
             };
             crate::a11y::announce(ui.ctx(), input_id, &status);
         }
-        if running || self.pending_exec.is_some() {
+        // Events wake the UI (see `set_waker`); only an exit no event
+        // announces is polled for.
+        if self.awaiting_exit() {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(60));
+                .request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 
@@ -1885,7 +1912,17 @@ mod tests {
         );
         // A console that cannot start is not retried on every frame...
         c.start(Path::new("/nonexistent/python-xyz"), &dir, &[], &dir);
-        assert!(!c.is_running() && c.start_error().is_some());
+        // It starts on a worker; the failure arrives with the next poll.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while c.is_running() {
+            c.poll();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the start never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(c.start_error().is_some());
         assert!(!c.take_start_request());
         assert!(!c.take_start_request());
         // ...until Rerun asks for one new attempt.

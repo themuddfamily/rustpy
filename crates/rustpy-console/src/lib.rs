@@ -38,6 +38,46 @@ pub const PROTOCOL_PREFIX: &str = "##rustpy-console## ";
 
 static HELPER_SEQ: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// Helper processes started (with their scripts written) on this thread.
+    static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many console helpers were started on the calling thread (their
+/// scripts written and the interpreter spawned): a user interface checks
+/// with it that opening the console started none there.
+#[doc(hidden)]
+pub fn starts_on_this_thread() -> usize {
+    STARTS.with(std::cell::Cell::get)
+}
+
+/// Called from a session's threads when it has new events.
+pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+type SharedWaker = std::sync::Arc<std::sync::Mutex<Option<Waker>>>;
+
+fn wake(waker: &SharedWaker) {
+    let waker = waker.lock().ok().and_then(|waker| waker.clone());
+    if let Some(waker) = waker {
+        waker();
+    }
+}
+
+/// A started helper process.
+struct Started {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    helper_path: PathBuf,
+}
+
+/// Where a start running on a worker leaves its helper; a session stopped
+/// before it arrives marks it cancelled and the worker stops the helper.
+#[derive(Default)]
+struct StartSlot {
+    cancelled: bool,
+    result: Option<anyhow::Result<Started>>,
+}
+type SharedSlot = std::sync::Arc<std::sync::Mutex<StartSlot>>;
+
 /// A completion candidate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Completion {
@@ -203,6 +243,12 @@ struct StartParams {
 /// An interactive Python session backed by the helper process.
 pub struct ConsoleSession {
     params: StartParams,
+    /// The start running on a worker (see [`ConsoleSession::start_in_background`]).
+    starting: Option<SharedSlot>,
+    /// Requests made while the helper starts, sent once it runs.
+    queued: Vec<String>,
+    waker: SharedWaker,
+    background: bool,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     rx: Receiver<Raw>,
@@ -249,83 +295,158 @@ impl ConsoleSession {
             && self.params.inherit_environment == inherit
     }
 
-    fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
-        let seq = HELPER_SEQ.fetch_add(1, Ordering::Relaxed);
-        if seq == 0 {
-            remove_dead_helper_dirs(&std::env::temp_dir());
-        }
-        let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let helper_path = dir.join("rustpy_console_helper.py");
-        std::fs::write(&helper_path, HELPER_SOURCE)?;
-        std::fs::write(dir.join("console_values.py"), VALUE_ENGINE_SOURCE)?;
-        std::fs::write(
-            dir.join("rustpy_scientific_table.py"),
-            rustpy_debug::scientific::TABLE_SOURCE,
-        )?;
-        std::fs::write(
-            dir.join("rustpy_scientific_plots.py"),
-            rustpy_debug::scientific::PLOT_SOURCE,
-        )?;
-
-        let mut cmd = rustpy_core::interpreter_launch::interpreter_command(&params.interpreter);
-        if !params.inherit_environment {
-            cmd.env_clear();
-        }
-        cmd.args(&params.interpreter_options);
-        cmd.arg("-u")
-            .arg(&helper_path)
-            .current_dir(&params.cwd)
-            .env("PYTHONUNBUFFERED", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (k, v) in &params.env {
-            cmd.env(k, v);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x00000200);
-        }
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                // No session will remove the helper copy.
-                let _ = std::fs::remove_dir_all(&dir);
-                anyhow::bail!("cannot start {}: {e}", params.interpreter.display());
-            }
+    /// [`Self::start_with_launch_options`] without waiting: the helper's
+    /// scripts are written and the interpreter started on a worker. Requests
+    /// made meanwhile are sent once it runs; a failed start arrives as
+    /// [`ConsoleEvent::Failed`] from [`Self::poll`].
+    pub fn start_in_background(
+        interpreter: &Path,
+        cwd: &Path,
+        env: &[(String, String)],
+        startup_code: &str,
+        inherit_environment: bool,
+        interpreter_options: &[String],
+        waker: Option<Waker>,
+    ) -> Self {
+        let params = StartParams {
+            interpreter: interpreter.to_path_buf(),
+            cwd: cwd.to_path_buf(),
+            env: env.to_vec(),
+            startup_code: startup_code.to_string(),
+            inherit_environment,
+            interpreter_options: interpreter_options.to_vec(),
         };
-        let stdin = child.stdin.take();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        if let Some(out) = child.stdout.take() {
-            spawn_stdout_reader(out, tx.clone());
-        }
-        if let Some(err) = child.stderr.take() {
-            spawn_stderr_reader(err, tx);
-        }
-        let mut session = ConsoleSession {
+        Self::spawn_background(params, std::sync::Arc::new(std::sync::Mutex::new(waker)))
+    }
+
+    fn session(params: StartParams, rx: Receiver<Raw>, waker: SharedWaker) -> ConsoleSession {
+        ConsoleSession {
             params,
-            child: Some(child),
-            stdin,
+            starting: None,
+            queued: Vec::new(),
+            waker,
+            background: false,
+            child: None,
+            stdin: None,
             rx,
             next_id: 1,
-            helper_path,
+            helper_path: PathBuf::new(),
             pending: Vec::new(),
             exited: false,
             stdout_closed: false,
             started: Instant::now(),
-        };
-        let startup = session.params.startup_code.clone();
-        if !startup.trim().is_empty() {
-            session.send(&serde_json::json!({ "op": "startup", "code": startup }));
         }
+    }
+
+    fn spawn_background(params: StartParams, waker: SharedWaker) -> ConsoleSession {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let slot = SharedSlot::default();
+        {
+            let (params, slot, waker) = (params.clone(), slot.clone(), waker.clone());
+            std::thread::Builder::new()
+                .name("console start".into())
+                .spawn(move || {
+                    let result = launch(&params, tx, &waker);
+                    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.cancelled {
+                        if let Ok(mut started) = result {
+                            let _ = started.child.kill();
+                            let _ = started.child.wait();
+                            if let Some(dir) = started.helper_path.parent() {
+                                let _ = std::fs::remove_dir_all(dir);
+                            }
+                        }
+                    } else {
+                        slot.result = Some(result);
+                    }
+                    drop(slot);
+                    wake(&waker);
+                })
+                .expect("console start thread");
+        }
+        let mut session = Self::session(params, rx, waker);
+        session.starting = Some(slot);
+        session.background = true;
+        session.send_startup();
+        session
+    }
+
+    fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let waker = SharedWaker::default();
+        let started = launch(&params, tx, &waker)?;
+        let mut session = Self::session(params, rx, waker);
+        session.adopt(started);
+        session.send_startup();
         Ok(session)
+    }
+
+    fn send_startup(&mut self) {
+        let startup = self.params.startup_code.clone();
+        if !startup.trim().is_empty() {
+            self.send(&serde_json::json!({ "op": "startup", "code": startup }));
+        }
+    }
+
+    /// Takes the started helper: requests queued while it started go to it.
+    fn adopt(&mut self, started: Started) {
+        self.child = Some(started.child);
+        self.stdin = started.stdin;
+        self.helper_path = started.helper_path;
+        self.started = Instant::now();
+        for line in std::mem::take(&mut self.queued) {
+            self.write_line(&line);
+        }
+    }
+
+    /// Takes the result of a start on a worker once it arrived.
+    fn take_started(&mut self) {
+        let Some(slot) = &self.starting else {
+            return;
+        };
+        let Some(result) = slot.lock().unwrap_or_else(|e| e.into_inner()).result.take() else {
+            return;
+        };
+        self.starting = None;
+        match result {
+            Ok(started) => self.adopt(started),
+            Err(error) => {
+                self.queued.clear();
+                self.exited = true;
+                self.pending.push(ConsoleEvent::Failed(error.to_string()));
+            }
+        }
+    }
+
+    /// Whether the helper is still being started (see [`Self::start_in_background`]).
+    pub fn is_starting(&self) -> bool {
+        self.starting.is_some()
+    }
+
+    /// Calls `waker` (from the session's threads) when events arrive, so a
+    /// user interface polls when there is something to show.
+    pub fn set_waker(&self, waker: Waker) {
+        if let Ok(mut slot) = self.waker.lock() {
+            *slot = Some(waker);
+        }
+    }
+
+    /// The helper closed its output but has not been seen exiting: poll
+    /// again shortly (no event will wake the caller for the exit itself).
+    pub fn awaiting_exit(&self) -> bool {
+        self.stdout_closed && !self.exited
     }
 
     fn send(&mut self, msg: &serde_json::Value) {
         let line = format!("{msg}\n");
+        if self.starting.is_some() {
+            self.queued.push(line);
+            return;
+        }
+        self.write_line(&line);
+    }
+
+    fn write_line(&mut self, line: &str) {
         let ok = match &mut self.stdin {
             Some(stdin) => stdin
                 .write_all(line.as_bytes())
@@ -465,6 +586,7 @@ impl ConsoleSession {
 
     /// Non-blocking: drains everything the helper produced since the last call.
     pub fn poll(&mut self) -> Vec<ConsoleEvent> {
+        self.take_started();
         let mut events = std::mem::take(&mut self.pending);
         while let Ok(raw) = self.rx.try_recv() {
             match raw {
@@ -497,7 +619,7 @@ impl ConsoleSession {
     }
 
     pub fn is_running(&self) -> bool {
-        !self.exited && self.child.is_some()
+        !self.exited && (self.child.is_some() || self.starting.is_some())
     }
 
     /// The private temporary directory holding this session's helper scripts.
@@ -514,6 +636,10 @@ impl ConsoleSession {
     /// Stops the current helper and starts a fresh one with the same parameters.
     pub fn restart(&mut self) {
         self.stop();
+        if self.background {
+            *self = Self::spawn_background(self.params.clone(), self.waker.clone());
+            return;
+        }
         match Self::spawn(self.params.clone()) {
             Ok(fresh) => *self = fresh,
             Err(e) => self.pending.push(ConsoleEvent::Failed(e.to_string())),
@@ -522,6 +648,19 @@ impl ConsoleSession {
 
     /// Asks the helper to exit, then kills it if it does not comply.
     pub fn stop(&mut self) {
+        if let Some(slot) = self.starting.take() {
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.result.take() {
+                Some(Ok(started)) => {
+                    drop(slot);
+                    self.adopt(started);
+                }
+                Some(Err(_)) => {}
+                // The worker stops the helper it starts.
+                None => slot.cancelled = true,
+            }
+        }
+        self.queued.clear();
         if self.child.is_some() && !self.exited {
             self.send(&serde_json::json!({ "op": "exit" }));
         }
@@ -618,7 +757,76 @@ unsafe fn libc_kill(pid: i32, sig: i32) {
     unsafe { kill(pid, sig) };
 }
 
-fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
+/// Writes the helper's scripts to a private temporary directory and starts
+/// the interpreter on them, with reader threads feeding `tx`.
+fn launch(params: &StartParams, tx: Sender<Raw>, waker: &SharedWaker) -> anyhow::Result<Started> {
+    STARTS.with(|n| n.set(n.get() + 1));
+    let seq = HELPER_SEQ.fetch_add(1, Ordering::Relaxed);
+    if seq == 0 {
+        remove_dead_helper_dirs(&std::env::temp_dir());
+    }
+    let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let helper_path = dir.join("rustpy_console_helper.py");
+    std::fs::write(&helper_path, HELPER_SOURCE)?;
+    std::fs::write(dir.join("console_values.py"), VALUE_ENGINE_SOURCE)?;
+    std::fs::write(
+        dir.join("rustpy_scientific_table.py"),
+        rustpy_debug::scientific::TABLE_SOURCE,
+    )?;
+    std::fs::write(
+        dir.join("rustpy_scientific_plots.py"),
+        rustpy_debug::scientific::PLOT_SOURCE,
+    )?;
+
+    let mut cmd = rustpy_core::interpreter_launch::interpreter_command(&params.interpreter);
+    if !params.inherit_environment {
+        cmd.env_clear();
+    }
+    cmd.args(&params.interpreter_options);
+    cmd.arg("-u")
+        .arg(&helper_path)
+        .current_dir(&params.cwd)
+        .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in &params.env {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x00000200);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            // No session will remove the helper copy.
+            let _ = std::fs::remove_dir_all(&dir);
+            anyhow::bail!("cannot start {}: {e}", params.interpreter.display());
+        }
+    };
+    let stdin = child.stdin.take();
+    if let Some(out) = child.stdout.take() {
+        spawn_stdout_reader(out, tx.clone(), waker.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_stderr_reader(err, tx, waker.clone());
+    }
+    Ok(Started {
+        child,
+        stdin,
+        helper_path,
+    })
+}
+
+fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    tx: Sender<Raw>,
+    waker: SharedWaker,
+) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
@@ -643,14 +851,20 @@ fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<
                             let _ = tx.send(Raw::Stdout(line.into_owned()));
                         }
                     }
+                    wake(&waker);
                 }
             }
         }
         let _ = tx.send(Raw::StdoutClosed);
+        wake(&waker);
     });
 }
 
-fn spawn_stderr_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
+fn spawn_stderr_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    tx: Sender<Raw>,
+    waker: SharedWaker,
+) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
@@ -660,9 +874,11 @@ fn spawn_stderr_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let _ = tx.send(Raw::Stderr(String::from_utf8_lossy(&buf).into_owned()));
+                    wake(&waker);
                 }
             }
         }
+        wake(&waker);
     });
 }
 
@@ -883,5 +1099,113 @@ mod tests {
             "{err}"
         );
         assert!(!dir.exists(), "{} was left behind", dir.display());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod background_start {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    fn python() -> Option<PathBuf> {
+        ["/usr/bin/python3", "/usr/local/bin/python3"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+    }
+
+    /// Our child processes whose command line contains `marker`.
+    fn children_with(marker: &str) -> Vec<u32> {
+        let me = std::process::id().to_string();
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+                let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"))?.trim();
+                let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
+                (parent == me && String::from_utf8_lossy(&cmdline).contains(marker)).then_some(pid)
+            })
+            .collect()
+    }
+
+    /// The interpreter starts on a worker: nothing is written or spawned on
+    /// the calling thread, requests made meanwhile are answered in order and
+    /// the session wakes its caller when they arrive.
+    #[test]
+    fn requests_made_while_starting_are_sent_in_order() {
+        let Some(py) = python() else {
+            eprintln!("python3 not found; skipping");
+            return;
+        };
+        let cwd = tempfile::tempdir().unwrap();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = woken.clone();
+        let before = starts_on_this_thread();
+        let mut session = ConsoleSession::start_in_background(
+            &py,
+            cwd.path(),
+            &[],
+            "base = 40",
+            true,
+            &[],
+            Some(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })),
+        );
+        assert_eq!(starts_on_this_thread(), before, "started on a worker");
+        assert!(session.is_running());
+        let first = session.exec("value = base + 1");
+        let second = session.exec("value + 1");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut answers = Vec::new();
+        while answers.len() < 2 {
+            assert!(Instant::now() < deadline, "no answers: {answers:?}");
+            for event in session.poll() {
+                if let ConsoleEvent::Result { id, value, .. } = event {
+                    answers.push((id, value));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(answers, vec![(first, None), (second, Some("42".into()))]);
+        assert!(!session.is_starting());
+        assert!(
+            woken.load(Ordering::SeqCst) > 0,
+            "the answers woke the caller"
+        );
+        session.stop();
+    }
+
+    /// A console stopped (or dropped) while it starts leaves no helper running.
+    #[test]
+    fn stopping_a_starting_console_leaves_no_process() {
+        let dir = tempfile::tempdir().unwrap();
+        for (round, drop_it) in [(0, false), (1, true)] {
+            let marker = format!("rustpy-console-cancel-{}-{round}", std::process::id());
+            let fake = dir.path().join(format!("{marker}.sh"));
+            std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
+            let mut permissions = std::fs::metadata(&fake).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+            std::fs::set_permissions(&fake, permissions).unwrap();
+            let mut session =
+                ConsoleSession::start_in_background(&fake, dir.path(), &[], "", true, &[], None);
+            if drop_it {
+                drop(session);
+            } else {
+                session.stop();
+                assert!(!session.is_running());
+            }
+            let deadline = Instant::now() + Duration::from_secs(15);
+            // The worker may still be starting it: it stops what it starts.
+            std::thread::sleep(Duration::from_millis(300));
+            while !children_with(&marker).is_empty() {
+                assert!(Instant::now() < deadline, "the helper kept running");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 }
