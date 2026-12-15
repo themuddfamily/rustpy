@@ -411,6 +411,16 @@ class WindowsAcceptanceResponsivenessWiringTests(unittest.TestCase):
         self.assertIn('"analysis of {} took {ms} ms (', analysis)
 
 
+class WindowsAcceptanceMachineTests(unittest.TestCase):
+    def test_processor_is_recorded_and_announced_with_what_is_collected(self):
+        # Speech latency with CPU rendering varies with the machine; a slow run must be
+        # attributable to it.
+        text = SCRIPT.read_text(encoding='utf-8')
+        self.assertIn('Get-CimInstance Win32_Processor', text)
+        self.assertIn('Say "Processor: ', text)
+        self.assertRegex(text, r'Say "Collected:[^\n]*processor, memory size')
+
+
 class WindowsAcceptanceWrapperTests(unittest.TestCase):
     def test_wrapper_is_a_crlf_batch_file_that_passes_options_through(self):
         raw = WRAPPER.read_bytes()

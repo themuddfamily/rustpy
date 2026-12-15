@@ -176,7 +176,11 @@ not remove its work folder completely at the end.
   there is no GPU driver). This is checked on a hosted x64 runner without Mesa: the window
   opens, the GUI tour passes and the log names the renderer. In that run four NVDA speech
   checks fail that pass with software OpenGL on the same build (NVDA speaks late or misses a
-  focus change; the cause is not established). Unchecked: a real virtual machine or Remote
+  focus change; the cause is not established). With Direct3D 12 on the CPU and NVDA running, results depend on the machine: the
+  same build gave a median key-to-speech time of 155 ms with every check passing on one
+  hosted runner and 939 ms with four failed speech checks on another (2026-12-15), while
+  RustPy's own input frames stayed at about 2 ms. With OpenGL the median was 78 ms. The
+  acceptance script now records the processor. Unchecked: a real virtual machine or Remote
   Desktop session, native ARM64, the error shown when Direct3D 12 also fails, and the
   restart after an OpenGL failure that follows a passing start-up check, during which the
   first process waits without handling window messages. The diff and merge tools have no

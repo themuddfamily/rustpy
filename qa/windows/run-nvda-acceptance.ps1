@@ -663,7 +663,7 @@ $Shots = Join-Path $Bundle 'screenshots'
 New-Item -ItemType Directory -Force -Path $Shots | Out-Null
 
 Say "RustPy Windows GUI and NVDA acceptance (script version $ScriptVersion)  $(Get-Date -Format s)"
-Say "Collected: Windows version, display scale, graphics adapter names; RustPy's logs, UI Automation"
+Say "Collected: Windows version, display scale, processor, memory size and graphics adapter names; RustPy's logs, UI Automation"
 Say "dumps and screenshots of the RustPy window (taken only while it is in front) on a throw-away"
 Say "project; NVDA's log with its start-up lines and what it said, the keys pressed and its warnings"
 Say "while RustPy or NVDA was in the foreground. Speech and keys in other programs (and this window)"
@@ -690,6 +690,11 @@ function Get-MachineInfo {
     try {
         $Info.gpu = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) (driver $($_.DriverVersion))" })
     } catch { $Info.gpu = @() }
+    # Speech latency with CPU rendering depends on the processor: record it with the results.
+    try {
+        $Info.cpu = @(Get-CimInstance Win32_Processor | ForEach-Object { "$($_.Name.Trim()) ($($_.NumberOfCores) cores, $($_.NumberOfLogicalProcessors) threads)" })
+        $Info.memory_gb = [int][math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+    } catch { $Info.cpu = @() }
     try {
         Add-Type -AssemblyName System.Windows.Forms
         $Info.screens = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.Bounds.Width)x$($_.Bounds.Height)$(if ($_.Primary) { ' primary' })" })
@@ -704,6 +709,7 @@ function Get-MachineInfo {
 $Machine = Get-MachineInfo
 $Results.machine = $Machine
 Say "Windows: $($Machine.windows) ($($Machine.architecture)), PowerShell $($Machine.powershell)"
+Say "Processor: $(@($Machine.cpu) -join '; '), $($Machine.memory_gb) GB memory"
 Say "Graphics: $(@($Machine.gpu) -join '; ')"
 Say "Screens: $(@($Machine.screens) -join '; '), scale $($Machine.system_scale_percent)%"
 
