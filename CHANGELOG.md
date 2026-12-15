@@ -89,6 +89,13 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   the workspace (`.rustpy/workspace.json`) and `settings.json` are written by background
   writers. Newer saves replace older queued ones, and switching or closing a project and
   quitting wait for them first, so nothing is lost on a normal quit.
+- **Performance:** re-analysing a file after an edit no longer starts Python for the full
+  PEP 8 check: one pycodestyle process per interpreter stays running, which brings
+  re-analysis of a small file from 100-300 ms down to a few milliseconds. The debug log
+  shows where each analysis run spent its time.
+- **Performance:** the editor's Git change markers are computed in the background after a
+  pause in typing, with the HEAD text cached until Git reports a change; typing no longer
+  reads the repository or diffs the file on the UI thread.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
