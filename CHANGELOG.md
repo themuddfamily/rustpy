@@ -53,6 +53,8 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   and menu items, named without their shortcut text. Down or Enter after Alt+F moves into
   the open menu, the arrow keys move between items and menus, and Escape returns to the
   menu title and then to the editor.
+- **Performance:** typing in the Settings search field no longer freezes the IDE for
+  seconds; the option names are indexed in the background when Settings opens.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
