@@ -12825,10 +12825,7 @@ impl eframe::App for IdeApp {
         }
         if self.terminal_panel.poll() {
             ctx.request_repaint();
-        } else if matches!(
-            self.bottom,
-            Some(BottomTool::Terminal | BottomTool::PythonConsole)
-        ) {
+        } else if self.bottom == Some(BottomTool::PythonConsole) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.sync_runtime_types(now);
