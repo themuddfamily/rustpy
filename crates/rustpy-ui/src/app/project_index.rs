@@ -843,6 +843,14 @@ mod tests {
         std::fs::create_dir_all(root.join(".rustpy")).unwrap();
         std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
         let mut app = app_with_project(&root);
+        // macOS reports the files created just before the watcher started a
+        // moment later; let those reports and their rebuild pass first.
+        let settle = std::time::Instant::now();
+        pump_until(&mut app, "the start-up reports settle", |app| {
+            settle.elapsed().as_millis() >= 1500
+                && app.fs_dirty_since.is_none()
+                && !app.project_index.files.is_building()
+        });
         let generation = app.project_index.files.generation();
         // What an autosave does: a temporary file renamed over workspace.json,
         // a lock file created and removed; and Python writing bytecode.
