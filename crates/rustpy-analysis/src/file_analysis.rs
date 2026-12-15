@@ -141,6 +141,14 @@ fn analyze_with_policy_checkpoint(
     mut checkpoint: impl FnMut(Stage),
 ) -> Result<Vec<Problem>, Cancelled> {
     let mut check = |stage| {
+        crate::phase_times::mark(match stage {
+            Stage::Inspections => "start",
+            Stage::Grammar => "inspections",
+            Stage::Spelling => "grammar",
+            Stage::Docstrings => "spelling",
+            Stage::Regex => "docstrings",
+            Stage::Complete => "regular expressions",
+        });
         checkpoint(stage);
         cancel.check()
     };

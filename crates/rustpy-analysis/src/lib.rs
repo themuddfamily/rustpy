@@ -3,6 +3,7 @@
 pub mod file_analysis;
 pub mod inspections;
 pub mod intentions;
+pub mod phase_times;
 
 #[cfg(test)]
 mod import_tests;
@@ -10,3 +11,5 @@ mod import_tests;
 mod insight_tests;
 #[cfg(test)]
 mod narrow_tests;
+#[cfg(test)]
+mod perf_tests;

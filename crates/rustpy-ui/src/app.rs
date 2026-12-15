@@ -134,6 +134,7 @@ mod frameworks_ui;
 mod generate_methods_ui;
 #[cfg(test)]
 mod git_accessibility_tests;
+mod git_line_markers;
 mod git_ops;
 mod git_workflows;
 mod github_ui;
@@ -1087,6 +1088,8 @@ pub struct IdeApp {
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
     line_changes: Option<(PathBuf, u64, Vec<rustpy_vcs::LineChange>)>,
+    /// Computes `line_changes` in the background.
+    line_markers: git_line_markers::LineMarkers,
     next_session_id: u64,
     /// Navigation history, Recent Files / Switcher / Recent Locations popups, Find window results.
     nav: navigation::NavState,
@@ -1359,6 +1362,7 @@ impl IdeApp {
             todo_colors: Vec::new(),
             todo_refreshed: -100.0,
             line_changes: None,
+            line_markers: Default::default(),
             next_session_id: 1,
             last_edit_time: 0.0,
             document_inputs_time: f64::NEG_INFINITY,
@@ -1868,21 +1872,26 @@ impl IdeApp {
     }
 
     /// Periodically refreshes VCS status for the project tree and gutter.
-    fn refresh_git(&mut self, now: f64) {
+    /// Refreshes the Git status and the active editor's change markers, all
+    /// in the background. Returns when to call again if markers wait for a
+    /// pause in typing (seconds).
+    fn refresh_git(&mut self, now: f64) -> Option<f64> {
         if !self.builtin_plugin_enabled("git") {
             if let Some(project) = self.project.as_mut() {
                 project.tree.vcs_status.clear();
                 project.git_branch = None;
             }
             self.line_changes = None;
-            return;
+            return None;
         }
         // Without a complete account of the changes from the watcher, the
         // status is polled; otherwise it is refreshed when something asks
         // for it (a watcher event, a Git operation: `git_refreshed` reset).
         let poll = !self.watcher_covers_project();
-        let Some(p) = &mut self.project else { return };
-        let Some(git) = &p.git else { return };
+        let Some(p) = &mut self.project else {
+            return None;
+        };
+        let Some(git) = &p.git else { return None };
         if let Some(result) = self
             .git_status_job
             .as_mut()
@@ -1898,7 +1907,7 @@ impl IdeApp {
                 });
                 p.tree.vcs_status = status;
                 p.git_branch = branch;
-                self.line_changes = None;
+                self.line_markers.git_changed();
             }
         }
         let requested = p.git_refreshed < 0.0;
@@ -1932,37 +1941,36 @@ impl IdeApp {
             self.git_status_job = Some(GitStatusJob { root, handle });
             p.git_refreshed = now;
         }
-        // Gutter markers for the active tab.
-        if let Some(i) = self.active {
-            let tab = &self.tabs[i];
-            if let Some(path) = &tab.state.path {
-                let version = tab.state.doc.version();
-                let stale = self
-                    .line_changes
-                    .as_ref()
-                    .map(|(p, v, _)| p != path || *v != version)
-                    .unwrap_or(true);
-                if stale {
-                    let routed = self
-                        .vcs_workspace
-                        .mappings
-                        .root_for(path)
-                        .filter(|root| root.as_path() != git.root())
-                        .and_then(|root| GitRepo::discover(root));
-                    let changes = if self.vcs_workspace.mappings.provider_for(path).is_some_and(
-                        |(_, provider)| provider != rustpy_vcs::provider::Provider::Git,
-                    ) {
-                        Vec::new()
-                    } else {
-                        routed
-                            .as_ref()
-                            .unwrap_or(git)
-                            .line_changes(path, &tab.state.doc.text())
-                    };
-                    self.line_changes = Some((path.clone(), version, changes));
-                }
-            }
-        }
+        // Gutter markers for the active tab: compared here, computed in the
+        // background (opening the repository, reading HEAD, the diff).
+        let tab = self.active.and_then(|i| self.tabs.get(i));
+        let request = tab.and_then(|tab| {
+            let path = tab.state.path.as_deref()?;
+            let mappings = &self.vcs_workspace.mappings;
+            let root = match mappings.provider_for(path) {
+                Some((_, provider)) if provider != rustpy_vcs::provider::Provider::Git => None,
+                _ => mappings
+                    .root_for(path)
+                    .map(PathBuf::as_path)
+                    .filter(|root| *root != git.root())
+                    .or(Some(git.root()))
+                    .filter(|root| path.starts_with(root)),
+            };
+            Some(git_line_markers::MarkerRequest {
+                path,
+                version: tab.state.doc.version(),
+                root,
+            })
+        });
+        self.line_markers.refresh(
+            &mut self.line_changes,
+            request,
+            || {
+                let rope = tab.map(|tab| tab.state.doc.rope().clone());
+                Box::new(move || rope.map(|rope| rope.to_string()).unwrap_or_default())
+            },
+            now,
+        )
     }
 
     /// Reloads editors whose files changed on disk (after rollback/pull/checkout).
@@ -12845,7 +12853,9 @@ impl eframe::App for IdeApp {
         self.poll_workspace_writer();
         self.project_view_dialog(&ctx);
         self.autoscroll_from_source();
-        self.refresh_git(now);
+        if let Some(wait) = self.refresh_git(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
         self.run_panel.settings = self.settings.run_console.clone();
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

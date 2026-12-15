@@ -348,6 +348,22 @@ impl GitRepo {
         Some(blob.content().to_vec())
     }
 
+    /// The id (hex) of the blob `path` has in HEAD, if tracked. Reads the
+    /// commit and trees only, not the file's content.
+    pub fn head_blob_id(&self, path: &Path) -> Option<String> {
+        let rel = self.rel(path)?;
+        let head = self.repo.head().ok()?.peel_to_tree().ok()?;
+        let entry = head.get_path(&rel).ok()?;
+        (entry.kind() == Some(git2::ObjectType::Blob)).then(|| entry.id().to_string())
+    }
+
+    /// The content of the blob `id` (hex), as text.
+    pub fn blob_text(&self, id: &str) -> Option<String> {
+        let oid = git2::Oid::from_str(id).ok()?;
+        let blob = self.repo.find_blob(oid).ok()?;
+        Some(String::from_utf8_lossy(blob.content()).into_owned())
+    }
+
     /// Gutter change markers: diff of HEAD vs `current` (LF-normalized text).
     pub fn line_changes(&self, path: &Path, current: &str) -> Vec<LineChange> {
         match self.head_text(path) {
