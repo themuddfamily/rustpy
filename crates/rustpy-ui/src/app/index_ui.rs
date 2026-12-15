@@ -333,6 +333,14 @@ impl IdeApp {
             self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
         );
         self.symbol_indexes.maintain();
+        let library_changes = self.symbol_indexes.library_changes();
+        if library_changes != self.project_index.library_changes_seen {
+            // Packages were installed, upgraded or removed outside the project:
+            // the analysis reads the library files again.
+            self.project_index.library_changes_seen = library_changes;
+            self.packages_changed();
+            self.reload_analysis_from_disk();
+        }
         crate::performance_trace::mode(self.settings.power_save_mode, self.symbol_indexes.busy());
         self.symbol_indexes.poll();
         // Cheap: the snapshot only shares what the index jobs computed.

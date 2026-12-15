@@ -198,6 +198,13 @@ impl IdeApp {
         let mut packages_changed = false;
         let mut templates_changed = false;
         let mut native_changed = false;
+        let walk_roots = if self.fs_events.as_ref().is_some_and(|rx| !rx.is_empty()) {
+            self.project_scope()
+                .map(|scope| scope.walk_roots())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if let Some(rx) = &self.fs_events {
             // A fixed drain budget keeps the UI responsive during event storms.
             for _ in 0..1024 {
@@ -243,7 +250,8 @@ impl IdeApp {
                         rescan |= event.need_rescan();
                         self.fs_dirty_since = Some(now);
                         self.project_index.note_project_file(&event.paths);
-                        self.project_index.note_fs_event(&event.kind);
+                        self.project_index
+                            .note_fs_event(&event.kind, &event.paths, &walk_roots);
                         for (deployment_index, path) in event.paths.into_iter().enumerate() {
                             templates_changed |= self.is_template_store_event(&path);
                             native_changed |= self.is_native_skeleton_event(&path);
@@ -314,6 +322,7 @@ impl IdeApp {
             self.packages_changed();
         }
         if rescan {
+            self.project_index.contents_changed = true;
             self.code_vision.note_rescan();
             self.reload_analysis_from_disk();
             self.queue_open_file_reconciliation();
@@ -358,7 +367,9 @@ impl IdeApp {
                 project.tree.invalidate_all();
                 project.git_refreshed = -100.0;
             }
-            self.symbol_indexes.files_changed();
+            if self.project_index.contents_changed || self.project_index.structure_changed {
+                self.symbol_indexes.files_changed();
+            }
             self.after_fs_changes();
             self.reconcile_external_changes();
         }

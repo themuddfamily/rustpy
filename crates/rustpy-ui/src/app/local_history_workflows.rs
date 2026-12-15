@@ -8,15 +8,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A changed editor is checkpointed once it has been left alone this long:
+/// one snapshot per pause in typing, not one per keystroke.
+const SNAPSHOT_DELAY: Duration = Duration::from_secs(1);
+/// Continuous typing is still checkpointed this often.
+const SNAPSHOT_LIMIT: Duration = Duration::from_secs(10);
+/// The first retention run waits this long after start-up …
+const FIRST_MAINTENANCE: Duration = Duration::from_secs(60);
+/// … and then runs this often (and after the retention settings change).
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// A document checkpoint for the background writer.
+struct Snapshot {
+    path: PathBuf,
+    text: String,
+    label: &'static str,
+    kind: EventKind,
+    time: i64,
+}
+
 #[derive(Default)]
 pub(super) struct Runtime {
     seen: HashMap<rustpy_text::DocumentId, (u64, PathBuf)>,
     label: Option<(PathBuf, String)>,
     export: Option<(String, String, Option<String>)>,
     maintenance: Option<TaskHandle<history_store::Pruned>>,
-    last_maintenance: Option<Instant>,
+    last_maintenance: Option<(
+        Instant,
+        rustpy_settings::local_history::LocalHistorySettings,
+    )>,
+    started: Option<Instant>,
     disk_queue: std::collections::HashSet<(Option<PathBuf>, PathBuf)>,
     disk_job: Option<TaskHandle<usize>>,
+    /// Editors changed since their last checkpoint: last and first change, label, event time.
+    changed: HashMap<rustpy_text::DocumentId, (Instant, Instant, &'static str, i64)>,
+    /// Checkpoints waiting for the writer (it runs one batch at a time, in order).
+    queued: Vec<Snapshot>,
+    writer: Option<TaskHandle<()>>,
+    /// Checkpoints written (tests).
+    #[cfg(test)]
+    pub(super) written: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Runtime {
     pub(super) fn modal_active(&self) -> bool {
@@ -136,10 +167,14 @@ impl IdeApp {
             .iter()
             .map(|tab| tab.state.doc.identity())
             .collect::<std::collections::HashSet<_>>();
-        self.local_history_runtime
-            .seen
+        let runtime = &mut self.local_history_runtime;
+        runtime.seen.retain(|document, _| live.contains(document));
+        runtime
+            .changed
             .retain(|document, _| live.contains(document));
-        let mut events = Vec::new();
+        let now = chrono::Local::now().timestamp_millis();
+        // Writing a checkpoint lists, reads and writes files: the UI thread
+        // only notes what changed, the writer task does the disk work.
         for tab in &self.tabs {
             let Some(path) = tab
                 .state
@@ -157,45 +192,65 @@ impl IdeApp {
             }
             let id = tab.state.doc.identity();
             let version = tab.state.doc.version();
-            let previous = self
-                .local_history_runtime
-                .seen
-                .insert(id, (version, path.clone()));
-            if previous
+            let previous = runtime.seen.insert(id, (version, path.clone()));
+            if !previous
                 .as_ref()
                 .is_some_and(|(old, old_path)| *old == version && old_path == path)
             {
-                continue;
+                match &previous {
+                    // Opening and renaming are checkpointed at once.
+                    None => runtime.queued.push(Snapshot {
+                        path: path.clone(),
+                        text: tab.state.doc.text(),
+                        label: "Opened",
+                        kind: EventKind::Opened,
+                        time: now,
+                    }),
+                    Some((_, old)) if old != path => runtime.queued.push(Snapshot {
+                        path: path.clone(),
+                        text: tab.state.doc.text(),
+                        label: if tab.state.doc.is_modified() {
+                            "Editor change"
+                        } else {
+                            "External change"
+                        },
+                        kind: EventKind::Rename { from: old.clone() },
+                        time: now,
+                    }),
+                    Some(_) => {
+                        let label = if tab.state.doc.is_modified() {
+                            "Editor change"
+                        } else {
+                            "External change"
+                        };
+                        let first = runtime
+                            .changed
+                            .get(&id)
+                            .map_or_else(Instant::now, |(_, first, ..)| *first);
+                        runtime
+                            .changed
+                            .insert(id, (Instant::now(), first, label, now));
+                    }
+                }
             }
-            let kind = match &previous {
-                Some((_, old)) if old != path => EventKind::Rename { from: old.clone() },
-                Some(_) => EventKind::Changed,
-                None => EventKind::Opened,
-            };
-            let label = if previous.is_none() {
-                "Opened"
-            } else if tab.state.doc.is_modified() {
-                "Editor change"
-            } else {
-                "External change"
-            };
-            history_store::snapshot_text(
-                &base,
-                root.as_deref(),
-                path,
-                &tab.state.doc.text(),
-                label,
-            );
-            events.push(HistoryEvent {
-                path: path.clone(),
-                kind,
-                time: chrono::Local::now().timestamp_millis(),
-                label: label.into(),
+            // After a pause in typing, or at least every SNAPSHOT_LIMIT.
+            let due = runtime.changed.get(&id).is_some_and(|(last, first, ..)| {
+                last.elapsed() >= SNAPSHOT_DELAY || first.elapsed() >= SNAPSHOT_LIMIT
             });
+            if let Some((_, _, label, time)) = due.then(|| runtime.changed.remove(&id)).flatten() {
+                runtime.queued.push(Snapshot {
+                    path: path.clone(),
+                    text: tab.state.doc.text(),
+                    label,
+                    kind: EventKind::Changed,
+                    time,
+                });
+            }
         }
-        if let Err(error) = history_store::record_events(&base, root.as_deref(), &events) {
-            self.set_status(format!("Local History: {error}"));
+        if !runtime.changed.is_empty() {
+            ctx.request_repaint_after(SNAPSHOT_DELAY);
         }
+        self.start_history_writer(root, base.clone());
         if let Some(task) = &mut self.local_history_runtime.maintenance {
             if let Some(result) = task.try_result() {
                 self.local_history_runtime.maintenance = None;
@@ -204,14 +259,19 @@ impl IdeApp {
                 }
             }
         }
-        if self.local_history_runtime.maintenance.is_none()
-            && self
-                .local_history_runtime
-                .last_maintenance
-                .is_none_or(|last| last.elapsed() > Duration::from_secs(30))
-        {
-            self.local_history_runtime.last_maintenance = Some(Instant::now());
-            let policy = self.settings.local_history.clone();
+        let policy = self.settings.local_history.clone();
+        let started = *self
+            .local_history_runtime
+            .started
+            .get_or_insert_with(Instant::now);
+        // Retention removes snapshots older than days: it reads the whole
+        // history folder, so it runs a minute after start-up, then hourly.
+        let due = match &self.local_history_runtime.last_maintenance {
+            None => started.elapsed() >= FIRST_MAINTENANCE,
+            Some((last, settings)) => last.elapsed() >= MAINTENANCE_INTERVAL || *settings != policy,
+        };
+        if self.local_history_runtime.maintenance.is_none() && due {
+            self.local_history_runtime.last_maintenance = Some((Instant::now(), policy.clone()));
             self.local_history_runtime.maintenance = Some(
                 TaskManager::global()
                     .task("Local History retention")
@@ -231,6 +291,67 @@ impl IdeApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
+    /// Hands the queued checkpoints to the writer task (one batch at a time,
+    /// so they reach the disk in order).
+    fn start_history_writer(&mut self, root: Option<PathBuf>, base: PathBuf) {
+        let runtime = &mut self.local_history_runtime;
+        if let Some(writer) = &mut runtime.writer {
+            if writer.try_result().is_none() {
+                return;
+            }
+            runtime.writer = None;
+        }
+        if runtime.queued.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut runtime.queued);
+        #[cfg(test)]
+        let written = runtime.written.clone();
+        runtime.writer = Some(
+            TaskManager::global()
+                .task("Local History snapshots")
+                .hidden()
+                .cancellable(false)
+                .spawn(move |_| {
+                    write_snapshots(&base, root.as_deref(), &batch);
+                    #[cfg(test)]
+                    written.fetch_add(batch.len(), std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }),
+        );
+    }
+
+    /// Writes every pending checkpoint now and waits for the writer: before
+    /// the history is shown, so it ends with the editor's current text.
+    pub(super) fn flush_local_history(&mut self) {
+        let base = history_store::base_dir();
+        let root = self.project.as_ref().map(|project| project.root.clone());
+        let changed = std::mem::take(&mut self.local_history_runtime.changed);
+        for tab in &self.tabs {
+            let Some((_, _, label, time)) = changed.get(&tab.state.doc.identity()) else {
+                continue;
+            };
+            if let Some(path) = &tab.state.path {
+                self.local_history_runtime.queued.push(Snapshot {
+                    path: path.clone(),
+                    text: tab.state.doc.text(),
+                    label,
+                    kind: EventKind::Changed,
+                    time: *time,
+                });
+            }
+        }
+        if let Some(writer) = self.local_history_runtime.writer.take() {
+            let _ = writer.wait();
+        }
+        let queued = std::mem::take(&mut self.local_history_runtime.queued);
+        write_snapshots(&base, root.as_deref(), &queued);
+        #[cfg(test)]
+        self.local_history_runtime
+            .written
+            .fetch_add(queued.len(), std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub(super) fn begin_history_label(&mut self, path: PathBuf) {
         self.local_history_runtime.label = Some((path, String::new()));
     }
@@ -458,6 +579,22 @@ impl IdeApp {
     }
 }
 
+fn write_snapshots(base: &Path, root: Option<&Path>, snapshots: &[Snapshot]) {
+    let mut events = Vec::new();
+    for snapshot in snapshots {
+        history_store::snapshot_text(base, root, &snapshot.path, &snapshot.text, snapshot.label);
+        events.push(HistoryEvent {
+            path: snapshot.path.clone(),
+            kind: snapshot.kind.clone(),
+            time: snapshot.time,
+            label: snapshot.label.into(),
+        });
+    }
+    if let Err(error) = history_store::record_events(base, root, &events) {
+        log::warn!("Local History: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +629,81 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.text(), current);
         assert!(!app.restore_history_selection(&path, &entry, &selection));
         assert_eq!(app.tabs[0].state.doc.text(), current);
+    }
+
+    fn written(app: &mut IdeApp) -> usize {
+        if let Some(writer) = app.local_history_runtime.writer.take() {
+            let _ = writer.wait();
+        }
+        app.local_history_runtime
+            .written
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn typing_is_checkpointed_after_a_pause_not_on_every_keystroke() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dunce::canonicalize(dir.path()).unwrap().join("m.py");
+        std::fs::write(&path, "x = 1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let ctx = egui::Context::default();
+        app.observe_local_history(&ctx);
+        assert_eq!(written(&mut app), 1, "opening is checkpointed at once");
+        for _ in 0..20 {
+            let end = app.tabs[0].state.doc.len();
+            app.tabs[0]
+                .state
+                .apply_text_edits(vec![(TextRange::empty(end), "y".into())], "typing");
+            app.observe_local_history(&ctx);
+        }
+        assert!(app.local_history_runtime.queued.is_empty());
+        assert_eq!(written(&mut app), 1, "no checkpoint per keystroke");
+        std::thread::sleep(SNAPSHOT_DELAY + Duration::from_millis(50));
+        app.observe_local_history(&ctx);
+        assert_eq!(written(&mut app), 2, "one checkpoint after the pause");
+        let latest = history_store::list_entries(&history_store::file_dir(
+            &history_store::base_dir(),
+            app.project.as_ref().map(|p| p.root.as_path()),
+            &path,
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&latest[0].file).unwrap(),
+            app.tabs[0].state.doc.text()
+        );
+        // Showing the history writes what is pending first.
+        app.tabs[0].state.apply_text_edits(
+            vec![(TextRange::empty(TextSize::new(0)), "#\n".into())],
+            "typing",
+        );
+        app.observe_local_history(&ctx);
+        app.flush_local_history();
+        assert_eq!(written(&mut app), 3);
+    }
+
+    #[test]
+    fn retention_runs_a_minute_after_start_up_and_then_hourly() {
+        let mut app = IdeApp::new(Settings::default(), None);
+        let ctx = egui::Context::default();
+        app.observe_local_history(&ctx);
+        assert!(
+            app.local_history_runtime.maintenance.is_none(),
+            "not at start-up"
+        );
+        app.local_history_runtime.started = Some(Instant::now() - FIRST_MAINTENANCE);
+        app.observe_local_history(&ctx);
+        let task = app.local_history_runtime.maintenance.take().expect("due");
+        let _ = task.wait();
+        for _ in 0..3 {
+            app.observe_local_history(&ctx);
+            assert!(
+                app.local_history_runtime.maintenance.is_none(),
+                "not every frame or 30 s"
+            );
+        }
+        // Changed retention settings apply soon.
+        app.settings.local_history.retention_days += 1;
+        app.observe_local_history(&ctx);
+        assert!(app.local_history_runtime.maintenance.is_some());
     }
 }
