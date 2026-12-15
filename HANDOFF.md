@@ -166,10 +166,23 @@ see the changelog) and script version 2, which fails on a freeze and reports tim
 owner ran it again on that PC (Intel Core i9-14900, OpenGL): all 66 checks passed, no freeze,
 input frames at most 12 ms (median 1-2 ms), and NVDA spoke a median 33 ms after a key press
 (worst 251 ms). The slowest background tasks were framework discovery (about 0.5 s) and the
-analysis of the 6-line file (about 0.27 s). Known and not yet fixed: the workspace autosave
-syncs to disk on the UI thread; typing in a long file copies the document several times per
-keystroke; the active editor's Git line markers are computed on the UI thread; start-up
-walks the project three times; the first Terminal starts its shell on the UI thread.
+analysis of the 6-line file (about 0.27 s).
+
+The slow spots found then have since been fixed on main (see the changelog): automatic
+settings and workspace saves, document copies per keystroke, Git line markers, the three
+start-up walks, the Python process per PEP 8 check, and the Terminal, console, completion
+and spelling first-use stalls. The owner has not yet run the script on a build with them.
+Known and not fixed:
+
+- Import completion still parses every project file per request (2-5 s on 20,000 files).
+- Saves the user triggers (settings dialogs, Ctrl+S, document auto-save) still write on the
+  UI thread; stopping the Python Console can block for up to 0.5 s.
+- A 750 ms frame while opening a very large project and 0.3-0.8 s completion frames with a
+  library index were seen once each and not reproduced; a start-up frame of 100-190 ms on
+  20,000 files remains unexplained.
+- Framework discovery starts Python once per IDE start (about 0.5 s, in the background); its
+  result is not kept on disk.
+- Typing in a long file still does work per highlight span of the whole file.
 
 ## Known open issues and limitations
 
