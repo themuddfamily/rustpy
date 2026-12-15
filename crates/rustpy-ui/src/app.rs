@@ -124,6 +124,8 @@ mod file_templates_ui;
 mod find_bar;
 mod font_ui;
 mod formatter_tools;
+#[cfg(test)]
+mod frame_cost_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod framework_shell_acceptance_tests;
 #[cfg(test)]
@@ -12448,7 +12450,7 @@ impl eframe::App for IdeApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if !self.coordinated_quit_active() && !self.coordinated_quit_committed {
             self.refresh_project_trust();
         }
@@ -12495,6 +12497,7 @@ impl eframe::App for IdeApp {
         );
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
         let mut frame_guard = self.bg.freeze.frame();
+        frame_guard.set_previous_cpu(frame.info().cpu_usage);
         if ui.input(|i| {
             i.events.iter().any(|e| {
                 matches!(
@@ -12854,12 +12857,15 @@ impl eframe::App for IdeApp {
         if !rustpy_terminal::poll_retiring_terminals().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(25));
         }
+        if !self.terminal_panel.has_waker() {
+            // Terminal output wakes the UI; a quiet open terminal draws nothing.
+            let ctx = ctx.clone();
+            self.terminal_panel
+                .set_waker(Arc::new(move || ctx.request_repaint()));
+        }
         if self.terminal_panel.poll() {
             ctx.request_repaint();
-        } else if matches!(
-            self.bottom,
-            Some(BottomTool::Terminal | BottomTool::PythonConsole)
-        ) {
+        } else if self.bottom == Some(BottomTool::PythonConsole) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.sync_runtime_types(now);
@@ -13388,7 +13394,7 @@ impl eframe::App for IdeApp {
             self.finish_requested_restart();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.web_preview_frame(_frame, ui.ctx());
+        self.web_preview_frame(frame, ui.ctx());
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {

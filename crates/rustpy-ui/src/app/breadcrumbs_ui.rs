@@ -49,16 +49,6 @@ impl IdeApp {
         } else {
             Vec::new()
         };
-        let groups: Vec<_> = if crumbs.is_empty() {
-            Vec::new()
-        } else {
-            // The tree the crumbs came from (a large file's may lag a keystroke).
-            let root = tab.state.frame_syntax().syntax_node();
-            crumbs
-                .iter()
-                .map(|(_, range)| siblings(&root, *range))
-                .collect()
-        };
         let view = tab.view.id;
         let theme = self.theme.clone();
         let panel = if self.settings.editor.breadcrumbs_at_top {
@@ -81,7 +71,7 @@ impl IdeApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             self.editor_file_breadcrumb(ui, index, &title);
-                            for ((name, range), peers) in crumbs.iter().zip(&groups) {
+                            for (name, range) in &crumbs {
                                 ui.push_id(range.start(), |ui| {
                                     ui.label(
                                         egui::RichText::new("›").color(theme.text_dim).size(12.0),
@@ -103,10 +93,18 @@ impl IdeApp {
                                         ui.set_min_width(170.0);
                                         ui.label("Sibling definitions");
                                         ui.separator();
+                                        // Only while the menu is open: finding the
+                                        // siblings walks the tree, and a module can
+                                        // have thousands of them.
+                                        // The tree the crumbs came from (a large
+                                        // file's may lag a keystroke).
+                                        let root =
+                                            self.tabs[index].state.frame_syntax().syntax_node();
+                                        let peers = siblings(&root, *range);
                                         egui::ScrollArea::vertical().max_height(320.0).show(
                                             ui,
                                             |ui| {
-                                                for (peer, target) in peers {
+                                                for (peer, target) in &peers {
                                                     if ui
                                                         .selectable_label(target == range, peer)
                                                         .clicked()

@@ -30,6 +30,11 @@ type ColorCache = (
     std::sync::Arc<Vec<super::color_preview::ColorPreview>>,
 );
 
+type BraceCache = (
+    (rustpy_text::DocumentId, u64, TextSize),
+    Option<(TextSize, TextSize)>,
+);
+
 /// Per-tab view state that is not part of the document model.
 pub struct EditorView {
     ime: super::ime::Composition,
@@ -48,6 +53,8 @@ pub struct EditorView {
         Vec<super::method_separators::MethodSeparator>,
     )>,
     color_cache: Option<ColorCache>,
+    /// The bracket pair highlighted for (document, version, caret).
+    brace_cache: Option<BraceCache>,
     /// Widest line estimate: (document, version, tab size, columns, versions since a full scan).
     max_columns_cache: Option<(rustpy_text::DocumentId, u64, usize, usize, u32)>,
     drag_anchor: Option<TextSize>,
@@ -183,6 +190,7 @@ impl EditorView {
             blink: super::caret::BlinkState::default(),
             method_cache: None,
             color_cache: None,
+            brace_cache: None,
             max_columns_cache: None,
             drag_anchor: None,
             drag_virtual_anchor: None,
@@ -866,27 +874,6 @@ pub fn show(
             .map(|n| (*n).max(1) as usize)
             .unwrap_or(1)
     };
-    // Gutter fold markers: per header line, whether a region starting there is
-    // folded and the placeholder to draw (regions are sorted outermost first).
-    let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
-        let mut starts: HashMap<usize, (bool, String)> = HashMap::new();
-        for f in state.frame_fold_regions() {
-            let folded = state.is_folded(&f);
-            match starts.get_mut(&f.first_line) {
-                Some(entry) => {
-                    if folded && !entry.0 {
-                        *entry = (true, f.placeholder);
-                    }
-                }
-                None => {
-                    starts.insert(f.first_line, (folded, f.placeholder));
-                }
-            }
-        }
-        starts
-    } else {
-        HashMap::new()
-    };
     let mut diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
         // Prose files only carry grammar findings once analysed.
@@ -1201,6 +1188,35 @@ pub fn show(
         // ---- layout visible lines ---------------------------------------
         let first_line = rows.get(first_row).copied().unwrap_or(0);
         let last_line = rows.get(last_row.saturating_sub(1)).copied().unwrap_or(first_line);
+        // Gutter fold markers: per header line in view, whether a region
+        // starting there is folded and the placeholder to draw (regions are
+        // sorted outermost first). Only the lines in view: a long file has
+        // thousands of regions.
+        let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
+            let in_view: Vec<super::syntax_support::FoldRegion> = state
+                .frame_fold_regions()
+                .iter()
+                .filter(|f| (first_line..=last_line).contains(&f.first_line))
+                .cloned()
+                .collect();
+            let mut starts: HashMap<usize, (bool, String)> = HashMap::new();
+            for f in in_view {
+                let folded = state.is_folded(&f);
+                match starts.get_mut(&f.first_line) {
+                    Some(entry) => {
+                        if folded && !entry.0 {
+                            *entry = (true, f.placeholder);
+                        }
+                    }
+                    None => {
+                        starts.insert(f.first_line, (folded, f.placeholder));
+                    }
+                }
+            }
+            starts
+        } else {
+            HashMap::new()
+        };
         let (spans, highlighting) = state.view_highlight_spans(first_line, last_line);
         if highlighting {
             ui.ctx().request_repaint();
@@ -1402,7 +1418,7 @@ pub fn show(
 
         // ---- matching brace ---------------------------------------------
         if cfg.settings.highlight_matching_brace && !state.has_selection() {
-            if let Some((a, b)) = matching_brace(state, state.primary().head()) {
+            if let Some((a, b)) = cached_matching_brace(view, state) {
                 for off in [a, b] {
                     let p = state.doc.offset_to_position(off);
                     if let Some(ll) = layouts.iter().find(|l| l.line == p.line as usize) {
@@ -2124,7 +2140,15 @@ pub fn show(
             }
             if !header_lines.is_empty() {
                 let sticky_bg = rgb(cfg.scheme.editor.sticky_lines_bg);
-                let spans = state.highlight_spans().to_vec();
+                // Only the spans of the pinned lines, not a copy of every span of the file.
+                let ranges: Vec<TextRange> = header_lines.iter().map(|&line| state.doc.line_range(line)).collect();
+                let spans: Vec<rustpy_highlight::Span> = {
+                    let all = state.highlight_spans();
+                    ranges.iter().flat_map(|lr| {
+                        let from = all.partition_point(|s| s.range.end() <= lr.start());
+                        all[from..].iter().take_while(|s| s.range.start() < lr.end()).copied()
+                    }).collect()
+                };
                 let top = clip.top();
                 let total_h = header_lines.len() as f32 * line_h;
                 painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), top), Pos2::new(clip.right(), top + total_h)), 0.0, sticky_bg);
@@ -3791,8 +3815,12 @@ fn indent_levels(state: &EditorState, line: usize, indent_size: usize, tab_size:
 }
 
 /// Finds the bracket pair at/before the caret: returns (open, close) offsets.
+///
+/// Walks the rope from the bracket instead of copying the document: the
+/// highlight is computed on every frame the caret sits next to a bracket.
 fn matching_brace(state: &EditorState, caret: TextSize) -> Option<(TextSize, TextSize)> {
     let doc = &state.doc;
+    let rope = doc.rope();
     let candidates = [caret, doc.prev_boundary(caret)];
     for at in candidates {
         let Some(c) = doc.char_at(at) else { continue };
@@ -3805,34 +3833,92 @@ fn matching_brace(state: &EditorState, caret: TextSize) -> Option<(TextSize, Tex
             '}' => ('{', '}', false),
             _ => continue,
         };
-        let text = doc.text();
         let start = u32::from(at) as usize;
+        let index = rope.byte_to_char(start);
         let mut depth = 0i32;
         if forward {
-            for (i, ch) in text[start..].char_indices() {
+            let mut offset = start;
+            for ch in rope.chars_at(index) {
                 if ch == open {
                     depth += 1;
                 } else if ch == close {
                     depth -= 1;
                     if depth == 0 {
-                        return Some((at, TextSize::new((start + i) as u32)));
+                        return Some((at, TextSize::new(offset as u32)));
                     }
                 }
+                offset += ch.len_utf8();
             }
         } else {
-            for (i, ch) in text[..=start].char_indices().rev() {
+            let mut offset = start + c.len_utf8();
+            let mut chars = rope.chars_at(index + 1);
+            while let Some(ch) = chars.prev() {
+                offset -= ch.len_utf8();
                 if ch == close {
                     depth += 1;
                 } else if ch == open {
                     depth -= 1;
                     if depth == 0 {
-                        return Some((TextSize::new(i as u32), at));
+                        return Some((TextSize::new(offset as u32), at));
                     }
                 }
             }
         }
     }
     None
+}
+
+/// [`matching_brace`] for the primary caret, computed once per document
+/// version and caret position (an unmatched bracket scans to the end of the file).
+fn cached_matching_brace(
+    view: &mut EditorView,
+    state: &EditorState,
+) -> Option<(TextSize, TextSize)> {
+    let key = (
+        state.doc.identity(),
+        state.doc.version(),
+        state.primary().head(),
+    );
+    match view.brace_cache {
+        Some((cached, found)) if cached == key => found,
+        _ => {
+            let found = matching_brace(state, key.2);
+            view.brace_cache = Some((key, found));
+            found
+        }
+    }
+}
+
+#[cfg(test)]
+mod matching_brace_tests {
+    use super::*;
+
+    fn pair(source: &str, caret: usize) -> Option<(usize, usize)> {
+        let state = EditorState::from_text(source, super::super::Language::Python);
+        matching_brace(&state, TextSize::new(caret as u32))
+            .map(|(a, b)| (u32::from(a) as usize, u32::from(b) as usize))
+    }
+
+    #[test]
+    fn finds_the_pair_forward_and_backward_across_wide_characters() {
+        let source = "f(\"λ\", [1, {2: 'é'}])\nx";
+        let open = source.find('(').unwrap();
+        let close = source.rfind(')').unwrap();
+        // On the opening bracket and just after it (the caret before `"`).
+        assert_eq!(pair(source, open), Some((open, close)));
+        assert_eq!(pair(source, open + 1), Some((open, close)));
+        // On / after the closing one.
+        assert_eq!(pair(source, close), Some((open, close)));
+        assert_eq!(pair(source, close + 1), Some((open, close)));
+        let brace = source.find('{').unwrap();
+        assert_eq!(
+            pair(source, brace),
+            Some((brace, source.find('}').unwrap()))
+        );
+        // Unmatched, and no bracket.
+        assert_eq!(pair("f((x)", 1), None);
+        assert_eq!(pair(source, source.len()), None);
+    }
 }
 
 #[cfg(test)]

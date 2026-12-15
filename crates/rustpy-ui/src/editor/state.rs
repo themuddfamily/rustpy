@@ -1033,7 +1033,15 @@ impl EditorState {
         self.todo_highlights.configure(settings);
     }
 
-    pub(super) fn todo_paint(&mut self, spans: &[Span]) -> Vec<todo_highlights::Paint> {
+    /// The TODO highlights for the view, given the spans of its visible lines
+    /// ([`Self::view_highlight_spans`]). Without a TextMate grammar the whole
+    /// document's spans are cached: use those, so that the cached paint stays
+    /// valid while the view scrolls.
+    pub(super) fn todo_paint(&mut self, visible: &[Span]) -> Vec<todo_highlights::Paint> {
+        let spans = match &self.highlight {
+            Some((_, all)) if self.is_large_file() || self.textmate.is_none() => all.as_slice(),
+            _ => visible,
+        };
         self.todo_highlights.paint(&self.doc, spans).to_vec()
     }
 
@@ -1246,7 +1254,15 @@ impl EditorState {
         if self.python_spans.poll() || injections || rainbow {
             self.highlight = None;
         }
-        (self.highlight_spans().to_vec(), false)
+        // Only the lines in view: copying every span of the document on every
+        // frame was a large part of a frame's work in a long file.
+        let start = self.doc.line_range(first).start();
+        let end = self.doc.line_range_with_newline(last.max(first)).end();
+        let spans = self.highlight_spans();
+        // Spans are sorted and disjoint.
+        let from = spans.partition_point(|span| span.range.end() <= start);
+        let to = from + spans[from..].partition_point(|span| span.range.start() < end);
+        (spans[from..to].to_vec(), false)
     }
 
     /// Built-in highlighting of a large Python file, computed off the UI
@@ -1689,52 +1705,59 @@ impl EditorState {
     /// Fold regions and folded starts for per-frame consumers: the current
     /// ones, or for a large file whose reparse is in flight, the previous
     /// ones moved through the edits made since (fold markers are left alone).
-    fn frame_folds(&mut self) -> (Vec<FoldRegion>, HashSet<TextSize>) {
+    /// Borrowed: the view asks several times a frame, and copying every
+    /// region of a long file each time was a large part of a frame's work.
+    fn frame_folds(&mut self) -> (&[FoldRegion], &HashSet<TextSize>) {
         if self.refresh_frame_syntax() {
-            return (self.syntax.as_ref().unwrap().2.clone(), self.folded.clone());
+            return (&self.syntax.as_ref().unwrap().2, &self.folded);
         }
         let (document, version) = (self.doc.identity(), self.doc.version());
-        if let Some((d, v, regions, folded)) = &self.fold_projection {
-            if *d == document && *v == version {
-                return (regions.clone(), folded.clone());
-            }
+        let current = self
+            .fold_projection
+            .as_ref()
+            .is_some_and(|(d, v, _, _)| *d == document && *v == version);
+        if !current {
+            let (parsed, _, regions) = self.syntax.as_ref().unwrap();
+            let (regions, folded) = match self.doc.changes_since(*parsed) {
+                None => (Vec::new(), HashSet::new()),
+                Some(steps) => {
+                    let regions: Vec<FoldRegion> = regions
+                        .iter()
+                        .filter_map(|region| {
+                            let range = map_range_through_edits(region.range, &steps)?;
+                            let range = TextRange::new(
+                                range.start().min(self.doc.len()),
+                                range.end().min(self.doc.len()),
+                            );
+                            let (first_line, last_line) = (
+                                self.doc.line_of(range.start()),
+                                self.doc.line_of(range.end()),
+                            );
+                            (last_line > first_line).then(|| FoldRegion {
+                                range,
+                                first_line,
+                                last_line,
+                                placeholder: region.placeholder.clone(),
+                                kind: region.kind,
+                            })
+                        })
+                        .collect();
+                    let folded: HashSet<TextSize> = regions
+                        .iter()
+                        .filter(|region| self.is_folded(region))
+                        .map(|region| region.range.start())
+                        .collect();
+                    (regions, folded)
+                }
+            };
+            self.fold_projection = Some((document, version, regions, folded));
         }
-        let (parsed, _, regions) = self.syntax.as_ref().unwrap();
-        let Some(steps) = self.doc.changes_since(*parsed) else {
-            return (Vec::new(), HashSet::new());
-        };
-        let regions: Vec<FoldRegion> = regions
-            .iter()
-            .filter_map(|region| {
-                let range = map_range_through_edits(region.range, &steps)?;
-                let range = TextRange::new(
-                    range.start().min(self.doc.len()),
-                    range.end().min(self.doc.len()),
-                );
-                let (first_line, last_line) = (
-                    self.doc.line_of(range.start()),
-                    self.doc.line_of(range.end()),
-                );
-                (last_line > first_line).then(|| FoldRegion {
-                    range,
-                    first_line,
-                    last_line,
-                    placeholder: region.placeholder.clone(),
-                    kind: region.kind,
-                })
-            })
-            .collect();
-        let folded: HashSet<TextSize> = regions
-            .iter()
-            .filter(|region| self.is_folded(region))
-            .map(|region| region.range.start())
-            .collect();
-        self.fold_projection = Some((document, version, regions.clone(), folded.clone()));
+        let (_, _, regions, folded) = self.fold_projection.as_ref().unwrap();
         (regions, folded)
     }
 
     /// Fold regions for the view, which draws every frame (see [`Self::frame_folds`]).
-    pub fn frame_fold_regions(&mut self) -> Vec<FoldRegion> {
+    pub fn frame_fold_regions(&mut self) -> &[FoldRegion] {
         self.frame_folds().0
     }
 
@@ -1771,7 +1794,7 @@ impl EditorState {
 
     /// Fresh folded starts for rendering clients, including metadata-only rollback.
     pub fn folded_starts(&mut self) -> HashSet<TextSize> {
-        self.frame_folds().1
+        self.frame_folds().1.clone()
     }
 
     fn add_fold_start(&mut self, start: TextSize) {

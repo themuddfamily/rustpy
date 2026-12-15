@@ -206,6 +206,8 @@ pub struct TerminalPanel {
     /// Modifiers held at the end of the previous frame (egui only reports the
     /// state after a frame's events; Ctrl+C vs Ctrl+Shift+C needs it per event).
     last_modifiers: egui::Modifiers,
+    /// Called from a terminal's threads when it has new output or ended.
+    waker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for TerminalPanel {
@@ -236,6 +238,7 @@ impl Default for TerminalPanel {
             pending_paste: None,
             pending_paste_tab: None,
             last_modifiers: egui::Modifiers::NONE,
+            waker: None,
         }
     }
 }
@@ -453,7 +456,24 @@ impl TerminalPanel {
         Ok(())
     }
 
+    /// Wakes the user interface (from a terminal's threads) whenever a
+    /// terminal has new output or ends, for this panel's tabs and later ones:
+    /// [`Self::poll`] then needs no timer while the terminals are quiet.
+    pub fn set_waker(&mut self, waker: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        for tab in &self.tabs {
+            tab.terminal.set_waker(waker.clone());
+        }
+        self.waker = Some(waker);
+    }
+
+    pub fn has_waker(&self) -> bool {
+        self.waker.is_some()
+    }
+
     fn push_tab(&mut self, t: Terminal, title: String, command: String) {
+        if let Some(waker) = &self.waker {
+            t.set_waker(waker.clone());
+        }
         self.next_id += 1;
         let name = if title.trim().is_empty() {
             short_name(&command)
@@ -1617,12 +1637,16 @@ impl TerminalPanel {
                 _ => 1,
             }
         };
-        let blink_on = crate::a11y::reduced_motion()
-            || !self.preferences.cursor_blink
-            || ui.input(|i| i.time) % 1.0 < 0.5;
-        if self.preferences.cursor_blink && !crate::a11y::reduced_motion() {
+        // Only the focused terminal's cursor blinks (an unfocused one is a
+        // steady outline), so an open terminal does not keep the IDE drawing.
+        let blinking = focused && self.preferences.cursor_blink && !crate::a11y::reduced_motion();
+        let time = ui.input(|i| i.time);
+        let blink_on = !blinking || time % 1.0 < 0.5;
+        if blinking {
+            // Wake at the next phase boundary (the cursor shows or hides every 0.5 s).
+            let remaining = 0.5 - time % 0.5;
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(250));
+                .request_repaint_after(std::time::Duration::from_secs_f64(remaining + 0.005));
         }
         if !hide_cursor && blink_on {
             let (cr, cc) = cursor_pos;

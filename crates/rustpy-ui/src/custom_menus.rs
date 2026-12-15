@@ -6,16 +6,25 @@ use rustpy_ui_base::menu_snapshot::{key, snapshot, Snapshot};
 pub use rustpy_ui_base::menu_snapshot::{mnemonic, tooltip_shortcuts};
 pub fn configure(ctx: &egui::Context, settings: &Settings, keymap: &Keymap, owner_available: bool) {
     let key = key(ctx);
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            key,
-            std::sync::Arc::new(Snapshot {
-                settings: settings.clone(),
-                keymap: keymap.clone(),
-                owner_available,
-            }),
-        )
+    // Republished only when it changed: the settings were copied every frame.
+    let current = ctx.data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(key));
+    let unchanged = current.is_some_and(|snapshot| {
+        snapshot.owner_available == owner_available
+            && snapshot.keymap.same_bindings(keymap)
+            && snapshot.settings == *settings
     });
+    if !unchanged {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                key,
+                std::sync::Arc::new(Snapshot {
+                    settings: settings.clone(),
+                    keymap: keymap.clone(),
+                    owner_available,
+                }),
+            )
+        });
+    }
     ctx.global_style_mut(|style| {
         style.interaction.tooltip_delay = if settings.appearance.tooltip_delay.is_finite() {
             settings.appearance.tooltip_delay.clamp(0.0, 5.0)

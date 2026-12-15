@@ -22,7 +22,9 @@ impl Runtime {
                 r.stamp.document == state.doc.identity()
                     && r.stamp.version == state.doc.version()
                     && state.path.as_ref() == Some(&r.stamp.path)
-                    && r.stamp.source.as_ref() == state.doc.text()
+                    // Compared chunk by chunk: drawn every frame, and copying
+                    // the document was the largest allocation of a frame.
+                    && state.doc.rope() == r.stamp.source.as_ref()
                     && r.analysis.revision_excluding(&r.stamp.path) == r.stamp.semantic_revision
             })
             .map_or(&[], |_| self.markers.as_slice())
@@ -76,6 +78,14 @@ impl IdeApp {
         let complete = self.cached_list_is_current(&scope);
         let generation = self.project_index.files.generation();
         let files = self.code_vision.gutter_catalogue(&self.project_index.files);
+        let analysis = project.analysis.clone();
+        let cached = analysis.cached_file_for_path(&path).filter(|f| f.is_open);
+        let read_only = state.doc.is_read_only();
+        // The source of the current request, or else the analysed text when it
+        // is the document's (compared chunk by chunk); only a read-only
+        // buffer is copied. Until the analysis has the document this runs
+        // every frame, and copying the document each time was the largest
+        // allocation of a frame.
         let source = self
             .gutter_actions
             .request
@@ -86,19 +96,22 @@ impl IdeApp {
                     && r.stamp.path == path
             })
             .map(|r| r.stamp.source.clone())
-            .unwrap_or_else(|| Arc::from(state.doc.text()));
-        let analysis = project.analysis.clone();
+            .or_else(|| {
+                cached
+                    .as_ref()
+                    .filter(|f| state.doc.rope() == f.text.as_ref())
+                    .map(|f| f.text.clone())
+            })
+            .or_else(|| read_only.then(|| Arc::from(state.doc.text())));
         // Read-only buffers are deliberately excluded by sync_analysis. Their
         // exact captured source is checked against the worker's bounded disk
         // snapshot before publication; no UI parse or synthetic open sync.
-        if !state.doc.is_read_only()
-            && !analysis
-                .cached_file_for_path(&path)
-                .is_some_and(|f| f.is_open && f.text == source)
-        {
+        let Some(source) =
+            source.filter(|source| read_only || cached.as_ref().is_some_and(|f| f.text == *source))
+        else {
             self.gutter_actions.cancel();
             return;
-        }
+        };
         let request = Request {
             analysis: analysis.clone(),
             stamp: Stamp {
