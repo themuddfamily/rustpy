@@ -754,26 +754,43 @@ pub fn find_files_among(
 ) -> Vec<(PathBuf, i32)> {
     let (q, _) = split_line_suffix(query);
     let q = q.trim();
-    let mut scored: Vec<(PathBuf, i32)> = files
+    let path_query = q.contains('/');
+    // Scores by index: no path is copied or (on Unix) reformatted per keystroke.
+    let mut scored: Vec<(usize, i32)> = files
         .par_iter()
-        .filter_map(|p| {
-            let rel = p
-                .strip_prefix(root)
-                .unwrap_or(p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let s = if q.contains('/') {
-                navigation_score(&rel, q)
+        .enumerate()
+        .filter_map(|(index, p)| {
+            let rel = || {
+                let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy();
+                if rel.contains('\\') {
+                    std::borrow::Cow::Owned(rel.replace('\\', "/"))
+                } else {
+                    rel
+                }
+            };
+            let s = if path_query {
+                navigation_score(&rel(), q)
             } else {
-                navigation_score(name, q).or_else(|| navigation_score(&rel, q).map(|s| s - 200))
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                navigation_score(name, q).or_else(|| navigation_score(&rel(), q).map(|s| s - 200))
             }?;
-            Some((p.clone(), s))
+            Some((index, s))
         })
         .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    // Best score first, then by path. Only the first `limit` are ordered: a
+    // short query matches most of a large project.
+    let order = |a: &(usize, i32), b: &(usize, i32)| {
+        b.1.cmp(&a.1).then_with(|| files[a.0].cmp(&files[b.0]))
+    };
+    if limit > 0 && scored.len() > limit {
+        scored.select_nth_unstable_by(limit - 1, order);
+    }
     scored.truncate(limit);
+    scored.sort_by(order);
     scored
+        .into_iter()
+        .map(|(index, s)| (files[index].clone(), s))
+        .collect()
 }
 
 /// File and symbol navigation patterns retain ordinary camel-hump scoring.
@@ -820,6 +837,59 @@ pub fn split_line_suffix(query: &str) -> (&str, Option<(usize, Option<usize>)>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Go to File keeps the best `limit` matches in score, then path, order
+    /// (as a full sort of every match would) while ordering only those.
+    #[test]
+    fn find_files_among_returns_the_best_matches_in_full_sort_order() {
+        let root = Path::new("/project");
+        let mut files = Vec::new();
+        for n in 0..600 {
+            files.push(root.join(format!("pkg{}/sub{}/module_{n}.py", n % 13, n % 5)));
+            files.push(root.join(format!("pkg{}/mod_{n}.txt", n % 3)));
+        }
+        files.push(root.join("pkg1/sub1/module_1.py"));
+        files.push(PathBuf::from("/elsewhere/module.py"));
+        for query in [
+            "m",
+            "module",
+            "module_1",
+            "pkg1/",
+            "pkg2/sub3/mod",
+            "zz",
+            "mod:12",
+        ] {
+            for limit in [0, 1, 7, 40, 5000] {
+                let (q, _) = split_line_suffix(query);
+                let q = q.trim();
+                let mut expected: Vec<(PathBuf, i32)> = files
+                    .iter()
+                    .filter_map(|p| {
+                        let rel = p
+                            .strip_prefix(root)
+                            .unwrap_or(p)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        let s = if q.contains('/') {
+                            navigation_score(&rel, q)
+                        } else {
+                            navigation_score(name, q)
+                                .or_else(|| navigation_score(&rel, q).map(|s| s - 200))
+                        }?;
+                        Some((p.clone(), s))
+                    })
+                    .collect();
+                expected.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                expected.truncate(limit);
+                assert_eq!(
+                    find_files_among(root, &files, query, limit),
+                    expected,
+                    "{query:?}, limit {limit}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn wildcard_navigation_and_line_suffix_use_cached_file_authority() {

@@ -20,19 +20,25 @@ pub struct ExtraItem {
 #[derive(Default)]
 pub struct Snapshot {
     pub sources: Vec<(PathBuf, String)>,
+    /// `sources`' texts lowercased (made by the worker): the Text tab
+    /// matches against them, so a keystroke does not lowercase megabytes.
+    pub lowered: Vec<String>,
     pub entries: Vec<ExtraItem>,
     pub git_count: usize,
 }
+/// Files read for the text and endpoint providers.
+const PROVIDER_FILES: usize = 256;
+
 pub fn snapshot(
     root: PathBuf,
     paths: Vec<PathBuf>,
-    buffers: HashMap<PathBuf, String>,
+    buffers: &HashMap<PathBuf, String>,
     git_limit: usize,
     progress: &ProgressReporter,
 ) -> Result<Snapshot, rustpy_core::TaskError> {
     let mut snapshot = Snapshot::default();
     let mut bytes = 0usize;
-    for path in paths.into_iter().take(256) {
+    for path in paths.into_iter().take(PROVIDER_FILES) {
         progress.check()?;
         let text = if let Some(text) = buffers.get(&path) {
             if text.len() > 128 * 1024 {
@@ -61,6 +67,7 @@ pub fn snapshot(
         if bytes > 4 * 1024 * 1024 {
             break;
         }
+        snapshot.lowered.push(text.to_lowercase());
         snapshot.sources.push((path, text));
     }
     progress.check()?;
@@ -227,35 +234,48 @@ impl SearchEverywhere {
             job.cancel();
         }
         self.providers = Snapshot::default();
-        self.provider_buffers.clear();
+        self.provider_buffers = Default::default();
     }
+    /// Starts the bounded provider snapshot (text, endpoints, Git) on a
+    /// worker. `files` lists the project's files there too: the UI thread
+    /// neither walks the project nor copies or filters its file list.
     pub fn start_providers(
         &mut self,
         root: &Path,
-        paths: Vec<PathBuf>,
-        buffers: HashMap<PathBuf, String>,
+        files: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+        buffers: Arc<HashMap<PathBuf, String>>,
     ) {
         if let Some(job) = self.provider_job.take() {
             job.cancel();
         }
-        let paths = paths
-            .into_iter()
-            .filter(|path| {
-                path.strip_prefix(root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .contains(&self.scope_filter)
-            })
-            .collect();
         self.provider_buffers = buffers.clone();
         self.providers = Snapshot::default();
         let root = root.to_path_buf();
         let git_limit = self.git_limit;
+        let scope_filter = self.scope_filter.clone();
+        #[cfg(test)]
+        let listed_on = self.provider_files_listed_on.clone();
         self.provider_job = Some(
             TaskManager::global()
                 .task("Search Everywhere providers")
                 .hidden()
-                .spawn(move |progress| snapshot(root, paths, buffers, git_limit, progress)),
+                .spawn(move |progress| {
+                    #[cfg(test)]
+                    {
+                        *listed_on.lock().unwrap() = Some(std::thread::current().id());
+                    }
+                    let paths = files()
+                        .into_iter()
+                        .filter(|path| {
+                            path.strip_prefix(&root)
+                                .unwrap_or(path)
+                                .to_string_lossy()
+                                .contains(&scope_filter)
+                        })
+                        .take(PROVIDER_FILES)
+                        .collect();
+                    snapshot(root, paths, &buffers, git_limit, progress)
+                }),
         );
     }
     pub(super) fn add_pinned(&self, items: &mut Vec<NavItem>) {
@@ -271,7 +291,7 @@ impl SearchEverywhere {
                 });
             }
         }
-        items.sort_by_key(|item| std::cmp::Reverse(self.ranked_score(item) as i32));
+        items.sort_by_cached_key(|item| std::cmp::Reverse(self.ranked_score(item) as i32));
     }
     fn identity(item: &NavItem) -> String {
         match item {
@@ -311,6 +331,8 @@ impl SearchEverywhere {
         ]
     }
     pub(super) fn ranked_score(&self, item: &NavItem) -> f32 {
+        #[cfg(test)]
+        self.rankings.set(self.rankings.get() + 1);
         let features = self.rank_features(item);
         let learned: f32 = features
             .iter()
@@ -380,9 +402,51 @@ impl SearchEverywhere {
                 .or_insert(id);
         }
     }
+    /// The project's directories (of its first 4,096 files) with their
+    /// root-relative labels, listed once per file index generation and scope
+    /// rather than on every keystroke.
+    pub(super) fn refresh_directories(&mut self, root: &Path) {
+        let key = (
+            self.file_index.as_ref().map(FileIndex::generation),
+            self.project_scope.clone(),
+            root.to_path_buf(),
+        );
+        if self.directories_key.as_ref() == Some(&key) {
+            return;
+        }
+        #[cfg(test)]
+        self.directory_listings
+            .set(self.directory_listings.get() + 1);
+        let files = self
+            .file_index
+            .as_ref()
+            .zip(self.project_scope.as_ref())
+            .and_then(|(index, scope)| index.files_for(scope));
+        let mut dirs = HashSet::new();
+        let mut listed = Vec::new();
+        for path in files.iter().flat_map(|files| files.iter()).take(4096) {
+            for directory in path.ancestors().skip(1).take(32) {
+                if directory == root || !directory.starts_with(root) {
+                    break;
+                }
+                if !dirs.insert(directory.to_path_buf()) {
+                    continue;
+                }
+                let label = directory
+                    .strip_prefix(root)
+                    .unwrap_or(directory)
+                    .to_string_lossy()
+                    .into_owned();
+                listed.push((directory.to_path_buf(), label));
+            }
+        }
+        // Listed again once the file list is built.
+        self.directories_key = files.map(|_| key);
+        self.directories = Arc::new(listed);
+    }
+
     pub(super) fn additional_items(
         &self,
-        root: &Path,
         query: &str,
         tab: EverywhereTab,
         items: &mut Vec<NavItem>,
@@ -457,29 +521,12 @@ impl SearchEverywhere {
             }
         }
         if matches!(tab, EverywhereTab::All | EverywhereTab::Files) && !query.is_empty() {
-            let mut dirs = HashSet::new();
-            if let (Some(index), Some(scope)) = (&self.file_index, &self.project_scope) {
-                if let Some(files) = index.files_for(scope) {
-                    for path in files.iter().take(4096) {
-                        for directory in path.ancestors().skip(1).take(32) {
-                            if directory == root || !directory.starts_with(root) {
-                                break;
-                            }
-                            if !dirs.insert(directory.to_path_buf()) {
-                                continue;
-                            }
-                            let label = directory
-                                .strip_prefix(root)
-                                .unwrap_or(directory)
-                                .to_string_lossy();
-                            if let Some(score) = match_score(&label, query.trim_end_matches('/')) {
-                                items.push(NavItem::File {
-                                    path: directory.to_path_buf(),
-                                    score: score - 10,
-                                });
-                            }
-                        }
-                    }
+            for (directory, label) in self.directories.iter() {
+                if let Some(score) = match_score(label, query.trim_end_matches('/')) {
+                    items.push(NavItem::File {
+                        path: directory.clone(),
+                        score: score - 10,
+                    });
                 }
             }
         }
@@ -489,23 +536,39 @@ impl SearchEverywhere {
         {
             let needle = query.to_lowercase();
             let mut found = 0;
-            'files: for (path, text) in &self.providers.sources {
-                for (line, value) in text.lines().enumerate() {
-                    if value.to_lowercase().contains(&needle) {
-                        let label: String = value.trim().chars().take(160).collect();
-                        items.push(NavItem::Extra {
-                            item: ExtraItem {
-                                label,
-                                detail: format!("{}:{}", path.display(), line + 1),
-                                destination: Destination::File(path.clone(), line),
-                                category: EverywhereTab::Text,
-                            },
-                            score: 100,
-                        });
-                        found += 1;
-                        if found >= 40 {
-                            break 'files;
-                        }
+            'files: for (index, (path, text)) in self.providers.sources.iter().enumerate() {
+                let lowered = match self.providers.lowered.get(index) {
+                    Some(lowered) => std::borrow::Cow::Borrowed(lowered.as_str()),
+                    None => std::borrow::Cow::Owned(text.to_lowercase()),
+                };
+                // Lowercasing keeps the line breaks: a match's line in the
+                // lowered text is its line in `text`.
+                let mut lines = text.lines().enumerate();
+                let (mut line, mut scanned) = (0, 0);
+                let mut last = None;
+                for (at, _) in lowered.match_indices(needle.as_str()) {
+                    line += lowered[scanned..at].matches('\n').count();
+                    scanned = at;
+                    if last == Some(line) {
+                        continue;
+                    }
+                    last = Some(line);
+                    let Some((_, value)) = lines.find(|(number, _)| *number == line) else {
+                        break;
+                    };
+                    let label: String = value.trim().chars().take(160).collect();
+                    items.push(NavItem::Extra {
+                        item: ExtraItem {
+                            label,
+                            detail: format!("{}:{}", path.display(), line + 1),
+                            destination: Destination::File(path.clone(), line),
+                            category: EverywhereTab::Text,
+                        },
+                        score: 100,
+                    });
+                    found += 1;
+                    if found >= 40 {
+                        break 'files;
                     }
                 }
             }
@@ -738,6 +801,93 @@ mod tests {
         rebuild(&mut popup, "needle", EverywhereTab::Text);
         assert_eq!(popup.items.len(), 1);
     }
+    /// A keystroke ranks each candidate once (not once per comparison of the
+    /// sort), lists the project's directories only when the file list
+    /// changed, and matches the Text tab against the text the worker
+    /// lowercased.
+    #[test]
+    fn keystrokes_rank_each_result_once_and_reuse_directories_and_lowered_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(directory.path()).unwrap();
+        for n in 0..40 {
+            let dir = root.join(format!("package_{n}")).join("nested");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("module.py"), "value = 1\n").unwrap();
+        }
+        let index = FileIndex::new();
+        index.rebuild_now(ProjectScope::new(&root));
+        let mut popup = SearchEverywhere::default();
+        popup.set_index(index.clone(), Some(ProjectScope::new(&root)));
+        let text = "First Line\nthe NEEDLE is here\r\nnothing\nneedle again, NEEDLE\n";
+        popup.providers.sources = vec![(root.join("a.py"), text.into())];
+        popup.providers.lowered = vec![text.to_lowercase()];
+        let keymap = Keymap::default_keymap();
+        let mut query = String::new();
+        for c in "package".chars() {
+            query.push(c);
+            popup.query = query.clone();
+            popup.tab = EverywhereTab::All;
+            popup.rankings.set(0);
+            popup.rebuild(&root, &keymap, &[]);
+            // Every candidate is ranked once: at most the actions (matched by
+            // name and as settings toggles), tools, settings, files, folders
+            // and text lines it could be. A sort ranking per comparison needs
+            // several times that.
+            let candidates = 2 * Action::ALL.len() + SETTINGS.len() + 40 + 80 + 40 + 16;
+            assert!(
+                popup.rankings.get() <= candidates,
+                "{query}: {} rankings for at most {candidates} candidates",
+                popup.rankings.get()
+            );
+        }
+        assert_eq!(
+            popup.directory_listings.get(),
+            1,
+            "the directories are listed once for the file list"
+        );
+        assert!(popup.items.iter().any(
+            |item| matches!(item, NavItem::File { path, .. } if path.ends_with("package_1/nested"))
+        ));
+        index.rebuild_now(ProjectScope::new(&root));
+        popup.rebuild(&root, &keymap, &[]);
+        assert_eq!(
+            popup.directory_listings.get(),
+            2,
+            "a new file list lists them again"
+        );
+        // The Text tab: one result per matching line, on the line it is on.
+        rebuild(&mut popup, "needle", EverywhereTab::Text);
+        let lines: Vec<(usize, String)> = popup
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                NavItem::Extra {
+                    item:
+                        ExtraItem {
+                            destination: Destination::File(_, line),
+                            label,
+                            ..
+                        },
+                    ..
+                } => Some((*line, label.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                (1, "the NEEDLE is here".to_string()),
+                (3, "needle again, NEEDLE".to_string())
+            ]
+        );
+        // The worker's lowered text is what is matched: the popup does not
+        // lowercase the sources again on a keystroke.
+        popup.providers.lowered = vec![text.to_lowercase().replace("needle", "spool")];
+        rebuild(&mut popup, "needle", EverywhereTab::Text);
+        assert!(popup.items.is_empty(), "{:?}", popup.items);
+        rebuild(&mut popup, "spool", EverywhereTab::Text);
+        assert_eq!(popup.items.len(), 2);
+    }
     #[test]
     fn provider_snapshot_uses_unsaved_text_and_actual_endpoint_locations() {
         let directory = tempfile::tempdir().unwrap();
@@ -749,12 +899,13 @@ mod tests {
         let captured = snapshot(
             directory.path().to_path_buf(),
             vec![path.clone()],
-            buffers,
+            &buffers,
             100,
             &ProgressReporter::new(),
         )
         .unwrap();
         assert_eq!(captured.sources[0].1, text);
+        assert_eq!(captured.lowered, vec![text.to_lowercase()]);
         assert!(captured.entries.iter().any(
             |item| matches!(&item.destination,Destination::File(found,3) if found==&path)
                 && item.label.contains("/fresh")
