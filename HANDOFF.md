@@ -11,8 +11,8 @@ detail lives in [roadmap.md](roadmap.md); user-facing issues are listed in
   release. [RustPy v1.0.0](https://github.com/themuddfamily/rustpy/releases/tag/v1.0.0)
   is published with Windows x64 and ARM64 setup, MSI and portable packages plus checksums.
 - Roadmap: 291 feature items, 288 done (`[x]`), 3 partial (`[~]`), none untouched.
-  Remaining work covers macOS signing, a Windows GUI and NVDA run of the current build on
-  a real PC, and recorded corpus/oracle/fuzz runs.
+  Remaining work covers macOS signing, the smaller screen-reader gaps listed below, and
+  recorded corpus/oracle/fuzz runs.
 - Linux is the primary development platform and the best-tested one. Windows 11 (x64) has been
   checked for interpreters, browsers and the web preview. Native x64 and ARM64 installer
   automation passed. macOS builds and automated tests pass on hosted Macs; the macOS items
@@ -35,7 +35,7 @@ The published-release verification below records the current evidence and remain
 | Roadmap item | What is missing |
 |---|---|
 | §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run on a PC with a real GPU |
-| §8 Accessibility | A listening run of the current build with NVDA on a Windows PC; the fixes for the defects NVDA found are checked on a hosted runner only |
+| §8 Accessibility | Context menus are exposed as buttons; some Settings pages have unnamed sliders and fields; NVDA has not been observed reading a progress bar; nobody has listened to NVDA's speech, only read its log |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
 
 ## Published 1.0.0 verification
@@ -149,8 +149,15 @@ exit button. One failure was the unnamed text fields of 1.0.1, which are fixed o
 the other was the startup check, which expected the wording NVDA uses when the script brings
 the window forward, while here RustPy took the focus itself and NVDA read the title and the
 caret line: the check now accepts both. The run also showed an unnamed focusable progress bar
-in the status bar. The defects of that run and of the hosted runs are fixed on `main` (see
-below); a run of the current build on that PC is outstanding.
+in the status bar. The defects of that run and of the hosted runs are fixed on `main`.
+
+The owner ran the script again on 2026-12-15 on the same PC against a build of `main` with
+the five fixes: all 63 checks passed with no warning. The GUI tour ran on the hardware
+renderer (OpenGL 3.3, NVIDIA). NVDA read the File menu and moved into it with Down, read the
+exit question as a dialog with its message, and the dumps held no unnamed control or
+focusable container; the Settings divider was a named splitter. No progress bar was on
+screen during the run, and the Direct3D 12 path does not apply to that PC. The script could
+not remove its work folder completely at the end.
 
 ## Known open issues and limitations
 
@@ -173,10 +180,10 @@ below); a run of the current build on that PC is outstanding.
   Desktop session, native ARM64, the error shown when Direct3D 12 also fails, and the
   restart after an OpenGL failure that follows a passing start-up check, during which the
   first process waits without handling window messages. The diff and merge tools have no
-  Direct3D fallback. The owner's PC ran the 1.0.1 GUI tour on a real GPU; the current build
-  is outstanding there.
+  Direct3D fallback. The owner's PC ran the GUI tour of the current build on a real GPU
+  with OpenGL.
 - **Screen readers (Windows)**: the defects NVDA found are fixed and checked on a hosted
-  runner: the menu bar is a menu bar whose menus Down enters, questions such as Exit RustPy
+  runner and on the owner's PC: the menu bar is a menu bar whose menus Down enters, questions such as Exit RustPy
   are dialogs read with their message, resize handles are named splitters moved with the
   arrow keys, and progress bars are named and report a percentage. Still open: the Windows
   adapter of AccessKit does not report a menu's expanded state or an item's shortcut;
