@@ -428,6 +428,8 @@ pub struct Analysis {
     pub(crate) framework_models: parking_lot::Mutex<crate::frameworks::ModelCache>,
     /// Inferred library function return types shared by every inference session.
     pub(crate) library_returns: parking_lot::Mutex<crate::infer::LibraryReturns>,
+    /// Files read from disk or bundled stubs and parsed (not editor texts).
+    loads: std::sync::atomic::AtomicU64,
 }
 
 impl Analysis {
@@ -451,6 +453,7 @@ impl Analysis {
             persisted_bases: RwLock::new(None),
             framework_models: parking_lot::Mutex::new(Default::default()),
             library_returns: parking_lot::Mutex::new(Default::default()),
+            loads: std::sync::atomic::AtomicU64::new(0),
             import_graph: RwLock::new(None),
             runtime_docs: RwLock::new(Arc::default()),
             analyze_doc_comments: AtomicBool::new(true),
@@ -612,6 +615,13 @@ impl Analysis {
     }
 
     /// `(hits, stores, retained entries)` of the shared library return-type cache.
+    /// How many files (disk sources, bundled or library stubs) this database
+    /// has read and parsed. Editor texts ([`Analysis::set_file_text`]) are not
+    /// counted: analysing an edited file again after a warm-up adds none.
+    pub fn loaded_files(&self) -> u64 {
+        self.loads.load(Ordering::Relaxed)
+    }
+
     pub fn library_return_cache_stats(&self) -> (u64, u64, usize) {
         self.library_returns.lock().stats()
     }
@@ -1193,6 +1203,7 @@ impl Analysis {
         let id = snapshot.id;
         let module_name = self.resolver.module_name_of(path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
+        self.loads.fetch_add(1, Ordering::Relaxed);
         let mut info = FileInfo::new(
             id,
             path.to_path_buf(),
@@ -1593,6 +1604,7 @@ impl Analysis {
                 .ok()?
                 .id
         };
+        self.loads.fetch_add(1, Ordering::Relaxed);
         let mut info = FileInfo::new(
             id,
             origin

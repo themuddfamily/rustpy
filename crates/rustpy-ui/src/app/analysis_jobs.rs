@@ -208,6 +208,7 @@ fn analyze_file_inner(
         apply_framework_catalog(&mut framework, catalog);
         inspection_options.framework = Arc::new(framework);
     }
+    rustpy_analysis::phase_times::mark("framework catalogue");
     token.check()?;
     let options = FileAnalysisOptions {
         inspections: &inspection_options,
@@ -229,7 +230,9 @@ fn analyze_file_inner(
                 .iter()
                 .any(|code| code == problem.diagnostic.code.as_str())
     });
+    rustpy_analysis::phase_times::mark("checks");
     super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
+    rustpy_analysis::phase_times::mark("library import fixes");
     let quick_fixes: QuickFixes = problems
         .iter()
         .filter(|p| !p.fixes.is_empty())
@@ -244,6 +247,7 @@ fn analyze_file_inner(
     } else {
         Vec::new()
     };
+    rustpy_analysis::phase_times::mark("inlay hints");
     // Hints computed after a cancellation are imprecise: never publish them.
     token.check()?;
     Ok(FileAnalysis {
@@ -251,6 +255,28 @@ fn analyze_file_inner(
         quick_fixes,
         inlay_hints,
     })
+}
+
+/// Logs where the time of one analysis run went (debug level).
+fn log_phases(
+    path: &Path,
+    total: std::time::Duration,
+    phases: &[(&'static str, std::time::Duration)],
+) {
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let table: Vec<String> = phases
+        .iter()
+        .filter(|(_, time)| time.as_micros() >= 100)
+        .map(|(name, time)| format!("{name} {:.1}", time.as_secs_f64() * 1e3))
+        .collect();
+    log::debug!(
+        "analysis run of {} took {:.1} ms on its thread ({})",
+        path.display(),
+        total.as_secs_f64() * 1e3,
+        table.join(", ")
+    );
 }
 
 /// The quick fixes of `state` when they were computed for its current text.
@@ -572,7 +598,12 @@ impl AnalysisScheduler {
             .hidden()
             .spawn(move |progress| {
                 crate::performance_trace::event("analysis_start", serde_json::json!({"id":measurement,"cancelled":progress.token().is_cancelled()}));
-                let result = analyze_file(&db, &file, &inputs, progress.token()).map_err(TaskError::from);
+                let started = Instant::now();
+                let (result, phases) = rustpy_analysis::phase_times::measure(|| {
+                    analyze_file(&db, &file, &inputs, progress.token())
+                });
+                log_phases(&file.path, started.elapsed(), &phases);
+                let result = result.map_err(TaskError::from);
                 crate::performance_trace::event("analysis_end", serde_json::json!({"id":measurement,"cancelled":progress.token().is_cancelled()}));
                 result
             });

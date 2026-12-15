@@ -18,6 +18,8 @@ mod security;
 mod smells;
 mod structural_search;
 mod style;
+#[cfg(test)]
+pub(crate) use style::processes_started;
 mod suppress;
 mod type_capability_checks;
 mod type_check;
@@ -36,6 +38,7 @@ use rustpy_core::{
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
+use crate::phase_times::mark;
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::scope::{BindingKind, ScopeKind};
 
@@ -297,6 +300,7 @@ pub fn inspect_cancellable(
     let text: &str = &file.text;
     let mut out: Vec<Problem> = Vec::new();
     token.check()?;
+    mark("setup");
     // Semantic + syntax diagnostics with import fixes for unresolved names.
     for d in rustpy_semantic::features::diagnostics(db, file) {
         let mut fixes = Vec::new();
@@ -322,6 +326,7 @@ pub fn inspect_cancellable(
             fixes,
         });
     }
+    mark("semantic diagnostics");
     if file.is_stub {
         structural_search::run(db, file, &opts.structural_rules, token, &mut out)?;
         return Ok(out);
@@ -329,51 +334,66 @@ pub fn inspect_cancellable(
     let mut sink = Sink::new();
     // One inferer for every inspection: class, MRO and signature caches are shared.
     let inf = rustpy_semantic::infer::Inferer::new(db);
+    mark("inferer");
     if opts.type_checker {
         token.check()?;
         type_check::run(&inf, file, opts.python_version, &mut sink);
+        mark("type check");
         token.check()?;
         type_capability_checks::run(&inf, file, &mut sink);
+        mark("type capabilities");
     }
     if opts.compatibility {
         token.check()?;
         compat::run(file, opts.python_version, &mut sink);
+        mark("compatibility");
     }
     if opts.code_smells {
         token.check()?;
         smells::run(&inf, file, &mut sink);
+        mark("code smells");
     }
     if opts.probable_bugs {
         core_names::run(&inf, file, &mut sink);
+        mark("probable bugs");
     }
     if opts.security {
         token.check()?;
         security::run(&inf, file, opts, &mut sink);
+        mark("security");
     }
     framework_tools::run(&inf, file, opts, &mut sink);
+    mark("framework tools");
     if opts.naming {
         token.check()?;
         naming::run(&inf, file, &style::settings(opts), &mut sink);
+        mark("naming");
     }
     if opts.missing_docstrings && db.analyze_doc_comments() {
         naming::docstrings(file, &style::settings(opts), &mut sink);
     }
     if opts.deprecation {
         deprecation::run(db, file, opts.python_version, &mut sink);
+        mark("deprecation");
     }
     style::run(&inf, file, opts, &mut sink);
+    mark("style");
     references_names::run(&inf, file, opts, &mut sink);
+    mark("references");
     out.extend(sink.out);
     token.check()?;
     if opts.unused_imports && !file.is_package_init() {
         out.extend(unused_imports_with(db, file));
+        mark("unused imports");
     }
     if opts.unused_variables {
         out.extend(unused_variables(file));
+        mark("unused variables");
     }
     if opts.pep8 {
         token.check()?;
         out.extend(style::pep8(file, opts, token));
+        mark("pep8");
     }
     if opts.incorrect_docstrings && db.analyze_doc_comments() {
         for (range, message) in rustpy_semantic::docstrings::docstring_problems(db, file) {
@@ -389,7 +409,9 @@ pub fn inspect_cancellable(
         }
     }
     token.check()?;
+    mark("incorrect docstrings");
     structural_search::run(db, file, &opts.structural_rules, token, &mut out)?;
+    mark("structural search");
     let _ = text;
     // `# noinspection`, `# noqa` and `# type: ignore` comments.
     let suppressions = Suppressions::new(file);
@@ -407,6 +429,7 @@ pub fn inspect_cancellable(
         policy.apply(&file.path, &mut out);
     }
     out.sort_by_key(|p| p.diagnostic.range.start());
+    mark("suppressions");
     Ok(out)
 }
 

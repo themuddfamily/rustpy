@@ -7,6 +7,8 @@ mod metrics;
 mod patterns;
 mod pep8_backend;
 #[cfg(test)]
+pub(crate) use pep8_backend::processes_started;
+#[cfg(test)]
 mod tests;
 pub(super) fn settings(opts: &InspectionOptions) -> StyleInspections {
     let mut s = opts.style.clone();
