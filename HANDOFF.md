@@ -159,6 +159,18 @@ focusable container; the Settings divider was a named splitter. No progress bar 
 screen during the run, and the Direct3D 12 path does not apply to that PC. The script could
 not remove its work folder completely at the end.
 
+That run also logged a 1.9 s UI freeze while typing in the Settings search field, which the
+script did not report. After the performance work of 2026-12-15 (Settings search index built
+in the background, search popups, start-up and idle background work, per-frame editor cost;
+see the changelog) and script version 2, which fails on a freeze and reports timings, the
+owner ran it again on that PC (Intel Core i9-14900, OpenGL): all 66 checks passed, no freeze,
+input frames at most 12 ms (median 1-2 ms), and NVDA spoke a median 33 ms after a key press
+(worst 251 ms). The slowest background tasks were framework discovery (about 0.5 s) and the
+analysis of the 6-line file (about 0.27 s). Known and not yet fixed: the workspace autosave
+syncs to disk on the UI thread; typing in a long file copies the document several times per
+keystroke; the active editor's Git line markers are computed on the UI thread; start-up
+walks the project three times; the first Terminal starts its shell on the UI thread.
+
 ## Known open issues and limitations
 
 - **macOS**: the disk image is signed ad hoc, not with a Developer ID, and is not notarised,
