@@ -57,12 +57,41 @@ pub fn project_files_in(scope: &ProjectScope) -> Vec<PathBuf> {
     project_files_in_with_cancel(scope, &|| false)
 }
 
+/// Walks of the disk made since the process started (see [`walk_count`]).
+static WALKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many project walks ran in this process: tests assert that idle frames,
+/// watcher events in unlisted folders and window switches do not walk the disk.
+pub fn walk_count() -> usize {
+    WALKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a file-system change at `path` can never change the files listed
+/// for a walk of `root`: it lies below `root` in a folder (or is a file) the
+/// walk always skips, such as `.rustpy`, `.git`, `__pycache__` or another hidden
+/// entry. Ignore files and excluded folders are not consulted, so a false
+/// answer only means the change may matter.
+pub fn never_listed(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    relative.components().any(|part| {
+        let std::path::Component::Normal(name) = part else {
+            return false;
+        };
+        name.to_str()
+            .is_some_and(|name| name.starts_with('.') || SKIP_DIRS.contains(&name))
+    })
+}
+
 /// Enumerates the scope until cancelled; returns the sorted files collected so far.
 pub fn project_files_in_with_cancel(scope: &ProjectScope, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
     let roots = scope.walk_roots();
     let Some((first, rest)) = roots.split_first() else {
         return Vec::new();
     };
+    WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
     let mut builder = ignore::WalkBuilder::new(first);
     for r in rest {
         builder.add(r);
@@ -97,6 +126,13 @@ pub fn project_files_in_with_cancel(scope: &ProjectScope, stop: &dyn Fn() -> boo
     }
     files.sort();
     files.dedup();
+    log::debug!(
+        "project walk of {}: {} files in {} ms (thread {})",
+        first.display(),
+        files.len(),
+        started.elapsed().as_millis(),
+        std::thread::current().name().unwrap_or("unnamed"),
+    );
     files
 }
 
@@ -142,5 +178,44 @@ mod tests {
             .filter(|p| p.extension().is_some_and(|e| e == "py"))
             .collect();
         assert_eq!(files, [root.join("main.py"), root.join("notes/kept.py")]);
+    }
+
+    #[test]
+    fn changes_in_skipped_and_hidden_folders_are_never_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (path, text) in [
+            ("main.py", "x = 1\n"),
+            (".rustpy/workspace.json", "{}"),
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("pkg/__pycache__/m.cpython-314.pyc", ""),
+            ("pkg/.hidden.py", "y = 2\n"),
+            ("pkg/m.py", "z = 3\n"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let listed = project_files(root);
+        for path in [
+            ".rustpy",
+            ".rustpy/workspace.json",
+            ".rustpy/.workspace.1.tmp",
+            ".git/index.lock",
+            "pkg/__pycache__/m.cpython-314.pyc",
+            "pkg/.hidden.py",
+        ] {
+            let path = root.join(path);
+            assert!(never_listed(root, &path), "{}", path.display());
+            assert!(!listed.contains(&path), "{}", path.display());
+        }
+        for path in ["main.py", "pkg/m.py", "pkg", "new.py"] {
+            assert!(!never_listed(root, &root.join(path)), "{path}");
+        }
+        // Outside the walked folder nothing is claimed; the folder's own name
+        // does not count either (a project may live in a folder named `build`).
+        assert!(!never_listed(root, Path::new("/elsewhere/.git/HEAD")));
+        let build = root.join("build");
+        assert!(!never_listed(&build, &build.join("main.py")));
     }
 }

@@ -6,6 +6,7 @@ Examples (FINAL GATE ONLY, not feature implementation):
   python3 qa/performance/driver.py native10k --profile both --binary ./target/debug/rustpy --release-binary ./target/release/rustpy --output "$TMPDIR/perf-10k" --execute
   python3 qa/performance/driver.py memory100k --binary ./target/debug/rustpy --output "$TMPDIR/perf-100k" --seconds 110 --execute
   python3 qa/performance/driver.py largefile --binary ./target/debug/rustpy --output "$TMPDIR/perf-large" --execute
+  python3 qa/performance/driver.py dialogs --profile release --release-binary ./target/release/rustpy --output "$TMPDIR/perf-dialogs" --execute
   python3 qa/performance/driver.py million --output "$TMPDIR/perf-million" --seconds 300 --execute
 Native GUI execution is ONLY through scripts/smoke.sh and its private Xvfb;
 inherited real DISPLAY is removed. smoke.sh launches ./target/<profile>/rustpy
@@ -33,7 +34,7 @@ import re
 import subprocess
 import sys
 import time
-from acceptance import evaluate
+from acceptance import evaluate, freeze_warnings
 
 ROOT = Path(__file__).resolve().parents[2]
 SMOKE = ROOT / "scripts/smoke.sh"
@@ -126,12 +127,36 @@ def scaled_wait(seconds, scale):
     return f"wait {seconds*scale:g}"
 
 
+def dialog_commands(scale=1.0):
+    """Dialogs and popups opened and typed into like a user does, one `mark` per step.
+
+    Settings (Ctrl+Alt+S) and typing in its search field, Search Everywhere (Shift
+    twice) and typing, Go to File (Ctrl+Shift+N) and typing, Find Action
+    (Ctrl+Shift+A) and typing, and the File menu (Alt+F, menu mnemonics on).
+    `type` sends one character per frame, as a keyboard does. Escape twice: the
+    first may only clear a search field.
+    """
+    close = ["key Escape", scaled_wait(.5, scale), "key Escape", scaled_wait(1, scale)]
+    return (["mark start", scaled_wait(3, scale),
+             "mark settings-open", "key S ctrl alt", scaled_wait(1.5, scale),
+             "mark settings-search", "type Accessibility", scaled_wait(2, scale)] + close +
+            ["mark search-everywhere", "key ShiftLeft", "key ShiftLeft", scaled_wait(1.5, scale),
+             "mark search-everywhere-typing", "type compute_42", scaled_wait(2, scale)] + close +
+            ["mark go-to-file", "key N ctrl shift", scaled_wait(1, scale), "type module_000042", scaled_wait(2, scale)] + close +
+            ["mark find-action", "key A ctrl shift", scaled_wait(1, scale), "type settings", scaled_wait(1.5, scale)] + close +
+            ["mark menu-open", "key F alt", scaled_wait(1.5, scale)] + close +
+            ["mark end", scaled_wait(1, scale)])
+
+
 def input_commands(stage, scale=1.0):
     """The native input script, with `mark` steps recorded in the trace.
 
     Returns (commands, required marks). A mark that never appears in the trace
     is a step that was not reached (a slow UI, or the capture deadline).
     """
+    if stage == "dialogs":
+        commands = dialog_commands(scale)
+        return commands, [c.split(" ",1)[1] for c in commands if c.startswith("mark ")]
     commands = ["mark start", scaled_wait(3, scale), "key End ctrl"]
     if stage != "largefile":
         commands.append("mark typing")
@@ -163,7 +188,7 @@ def prepare(output, stage, scale=1.0):
     """Bounded workload creation is an explicit part of --execute only."""
     project = output / "project"
     project.mkdir()
-    count = {"native10k":10_000,"memory100k":100_000,"largefile":1}[stage]
+    count = {"native10k":10_000,"memory100k":100_000,"largefile":1,"dialogs":100}[stage]
     digest = hashlib.sha256()
     for number in range(count):
         directory = project / f"package_{number//100:04}"
@@ -174,6 +199,8 @@ def prepare(output, stage, scale=1.0):
     active = project / "active.py"
     if stage == "largefile":
         text = "value = 1234567890123456789012345678901234567890\n" * 120_000
+    elif stage == "dialogs":
+        text = "".join(f"value_{i:04} = {i}\n" for i in range(200))
     else:
         # Real 5k-line document; no million-line single-file surrogate.
         text = "".join(f"value_{i:04} = {i}\n" for i in range(5000)) + "result = value"
@@ -343,6 +370,34 @@ def run_million(args, output, env, cpus, workers):
     return result
 
 
+def native_settings(project, stage):
+    """The isolated settings.json: only the generated project is trusted, no update checks."""
+    settings = {"trusted_projects":[str(project.resolve())],
+                "updates":{"check_automatically":False,"download_automatically":False},
+                "diagnostics":{"collect_usage_statistics":False}}
+    if stage == "dialogs":
+        # Alt+F opens the File menu only with menu mnemonics on.
+        settings["menus"] = {"appearance":{"menu_mnemonics":True}}
+    return settings
+
+
+def trace_count_only(stage, requested):
+    """Trace kinds only counted: by default `frame`, except where frames are the measurement."""
+    if requested is not None:
+        return requested
+    return "" if stage == "dialogs" else "frame"
+
+
+def read_freeze_warnings(log_dir):
+    """`UI freeze` warnings from RustPy's own log files (oldest rotated file first)."""
+    text = ""
+    for name in ("rustpy.log.3", "rustpy.log.2", "rustpy.log.1", "rustpy.log"):
+        path = log_dir/name
+        if path.is_file():
+            text += path.read_text(errors="replace")
+    return freeze_warnings(text)
+
+
 def run_native(args, output, env, cpus, workers, profile):
     delay, deadline = native_contract(args.seconds,args.renderer)
     if args.capture_after is not None:
@@ -358,13 +413,12 @@ def run_native(args, output, env, cpus, workers, profile):
         env[key] = str(output/directory)
     # Trust only the generated canonical fixture, using the IDE-owned
     # settings authority. No user project or containing location is trusted.
-    settings = {"trusted_projects":[str(project.resolve())],
-                "updates":{"check_automatically":False,"download_automatically":False},
-                "diagnostics":{"collect_usage_statistics":False}}
+    settings = native_settings(project, args.stage)
     (output/"config"/"settings.json").write_text(json.dumps(settings,indent=2))
     env["RUSTPY_PERFORMANCE_TRACE"] = str(output/"trace.jsonl")
     env["RUSTPY_PERFORMANCE_TRACE_MAX_ROWS"] = str(args.trace_max_rows)
-    env["RUSTPY_PERFORMANCE_TRACE_COUNT_ONLY"] = args.trace_count_only
+    count_only = trace_count_only(args.stage, args.trace_count_only)
+    env["RUSTPY_PERFORMANCE_TRACE_COUNT_ONLY"] = count_only
     env = smoke_environment(env,delay,profile,args.seconds,deadline)
     command = smoke_command(project,active,script,output)
     metadata.update(binary_sha256=binary_sha, binary_path=str(binary), profile=profile,
@@ -373,13 +427,15 @@ def run_native(args, output, env, cpus, workers, profile):
                     gui_route="scripts/smoke.sh", native_timeout_seconds=args.seconds,
                     screenshot_delay_seconds=delay, screenshot_deadline_seconds=deadline,
                     trace_max_rows=args.trace_max_rows,
-                    trace_count_only=[k for k in args.trace_count_only.split(",") if k.strip()],
+                    trace_count_only=[k for k in count_only.split(",") if k.strip()],
                     hardware_measurement="unavailable: smoke.sh forces software renderer")
     # The wrapper's own timeout ends the run; the driver's watchdog is a backstop.
     supervise(command, output, env, metadata, args.seconds+10, args.memory_limit_bytes, project, binary_sha)
     trace = output/"trace.jsonl"
     try: rows = [json.loads(line) for line in trace.read_text().splitlines()]
     except (OSError,ValueError) as error: rows = []; metadata["trace_error"] = str(error)
+    try: metadata["freeze_warnings"] = read_freeze_warnings(output/"logs")
+    except OSError as error: metadata["freeze_warnings"] = None; metadata["freeze_log_error"] = str(error)
     result = evaluate(rows,metadata)
     result.update(profile=profile, applies_to_roadmap_target=profile == ROADMAP_TARGET_PROFILE)
     (output/"run.json").write_text(json.dumps(metadata,indent=2))
@@ -441,7 +497,7 @@ def supervise(command, output, env, metadata, seconds, memory_limit, project=Non
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage",choices=("native10k","memory100k","largefile","million"))
+    parser.add_argument("stage",choices=("native10k","memory100k","largefile","dialogs","million"))
     parser.add_argument("--binary",type=Path,help="centrally built debug binary (must match ./target/debug/rustpy)")
     parser.add_argument("--release-binary",type=Path,help="centrally built release binary (must match ./target/release/rustpy)")
     parser.add_argument("--profile",choices=("debug","release","both"),default="debug",help=f"native build profile(s) measured; roadmap targets apply to {ROADMAP_TARGET_PROFILE}")
@@ -455,7 +511,7 @@ def main():
     parser.add_argument("--step-scale",type=float,default=1.0,help="multiplies every wait in the native input script")
     parser.add_argument("--capture-after",type=float,help="minimum seconds before the native capture (default min(seconds-20, 90))")
     parser.add_argument("--trace-max-rows",type=int,default=1_000_000)
-    parser.add_argument("--trace-count-only",default="frame",help="comma-separated trace kinds only counted, not written")
+    parser.add_argument("--trace-count-only",default=None,help="comma-separated trace kinds only counted, not written (default frame; none for dialogs)")
     parser.add_argument("--execute",action="store_true")
     args = parser.parse_args()
     try:

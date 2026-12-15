@@ -1367,6 +1367,8 @@ pub struct SearchEverywhere {
     /// classes by their empty detail (the index gives classes with bases one).
     symbols: Vec<(String, String, PathBuf, usize)>,
     symbols_scanned_at: f64,
+    /// The line scan in progress (a worker reads and parses every file).
+    symbols_job: Option<TaskHandle<Vec<Symbol>>>,
     /// Open editors with unsaved changes: their symbols (line scan) replace
     /// what the index or the scan found in those files.
     unsaved: Vec<(String, String, PathBuf, usize)>,
@@ -1390,9 +1392,22 @@ pub struct SearchEverywhere {
     preview: bool,
     providers: everywhere_features::Snapshot,
     provider_job: Option<TaskHandle<everywhere_features::Snapshot>>,
-    provider_buffers: HashMap<PathBuf, String>,
+    provider_buffers: Arc<HashMap<PathBuf, String>>,
+    /// The thread the providers' file list was made on (tests check it is
+    /// not the UI thread).
+    #[cfg(test)]
+    pub(crate) provider_files_listed_on: Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
     git_limit: usize,
     abbreviation: String,
+    /// The project's directories and their labels (Go to File finds folders),
+    /// for the file index generation, scope and root in `directories_key`.
+    directories: Arc<Vec<(PathBuf, String)>>,
+    directories_key: Option<(Option<u64>, Option<ProjectScope>, PathBuf)>,
+    /// Work counters (tests): rankings computed and directory lists made.
+    #[cfg(test)]
+    pub(crate) rankings: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(crate) directory_listings: std::cell::Cell<usize>,
 }
 
 impl NavItem {
@@ -1451,6 +1466,7 @@ impl Default for SearchEverywhere {
             recent_files: Vec::new(),
             symbols: Vec::new(),
             symbols_scanned_at: -1000.0,
+            symbols_job: None,
             unsaved: Vec::new(),
             unsaved_paths: HashSet::new(),
             index: IndexSnapshot::default(),
@@ -1467,9 +1483,17 @@ impl Default for SearchEverywhere {
             preview: true,
             providers: Default::default(),
             provider_job: None,
-            provider_buffers: HashMap::new(),
+            provider_buffers: Default::default(),
+            #[cfg(test)]
+            provider_files_listed_on: Default::default(),
             git_limit: 100,
             abbreviation: String::new(),
+            directories: Default::default(),
+            directories_key: None,
+            #[cfg(test)]
+            rankings: Default::default(),
+            #[cfg(test)]
+            directory_listings: Default::default(),
         }
     }
 }
@@ -1486,10 +1510,72 @@ impl SearchEverywhere {
 
     /// Line-scans the project's symbols (used while there is no project
     /// index) unless that happened less than `max_age` seconds before `now`.
+    /// The scan reads every Python file of the project, so it runs on a
+    /// worker; the popup lists what it found once it is done.
     pub fn rescan_symbols(&mut self, root: &Path, now: f64, max_age: f64) {
-        if now - self.symbols_scanned_at > max_age {
-            self.symbols = scan_symbols(root);
-            self.symbols_scanned_at = now;
+        if self.symbols_job.is_some() || now - self.symbols_scanned_at <= max_age {
+            return;
+        }
+        self.symbols_scanned_at = now;
+        let root = root.to_path_buf();
+        self.symbols_job = Some(
+            TaskManager::global()
+                .task("Scanning project symbols")
+                .hidden()
+                .spawn(move |progress| Ok(scan_symbols_with_progress(&root, progress))),
+        );
+    }
+
+    /// Takes the symbols of a finished line scan; true when they arrived.
+    fn poll_symbol_scan(&mut self) -> bool {
+        let Some(result) = self.symbols_job.as_mut().and_then(|job| job.try_result()) else {
+            return false;
+        };
+        self.symbols_job = None;
+        match result {
+            Ok(symbols) => {
+                self.symbols = symbols;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// A line scan is running (tests).
+    #[cfg(test)]
+    pub(crate) fn symbol_scan_pending(&self) -> bool {
+        self.symbols_job.is_some()
+    }
+
+    /// The symbols the last line scan found (tests).
+    #[cfg(test)]
+    pub(crate) fn scanned_symbols(&self) -> usize {
+        self.symbols.len()
+    }
+
+    /// Waits for the provider snapshot in progress and takes it (tests);
+    /// the files it read.
+    #[cfg(test)]
+    pub(crate) fn finish_providers(&mut self) -> Vec<PathBuf> {
+        if let Some(job) = self.provider_job.take() {
+            if let Ok(snapshot) = job.wait() {
+                self.providers = snapshot;
+            }
+        }
+        self.providers
+            .sources
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Waits for the line scan in progress (tests).
+    #[cfg(test)]
+    pub(crate) fn finish_symbol_scan(&mut self) {
+        if let Some(job) = self.symbols_job.take() {
+            if let Ok(symbols) = job.wait() {
+                self.symbols = symbols;
+            }
         }
     }
 
@@ -1540,9 +1626,12 @@ impl SearchEverywhere {
         keymap: &Keymap,
         tools: &[crate::external_tools::ToolEntry],
     ) {
+        let tab = self.tab;
+        if matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
+            self.refresh_directories(root);
+        }
         let q = self.query.trim();
         let mut items: Vec<NavItem> = Vec::new();
-        let tab = self.tab;
         self.file_indexing = false;
         self.file_index_generation = self
             .file_index
@@ -1704,7 +1793,7 @@ impl SearchEverywhere {
                 }
             }
         }
-        self.additional_items(root, q, tab, &mut items);
+        self.additional_items(q, tab, &mut items);
         if !self.scope_filter.is_empty() {
             items.retain(|item| match item {
                 NavItem::File { path, .. } | NavItem::Symbol { path, .. } => path
@@ -1723,10 +1812,15 @@ impl SearchEverywhere {
                 _ => true,
             });
         }
-        items.sort_by(|a, b| self.ranked_score(b).total_cmp(&self.ranked_score(a)));
-
-        items.truncate(80);
-        self.items = items;
+        // Ranked once per item, not per comparison: a score formats the item's
+        // identity and looks up what the user chose before.
+        let mut ranked: Vec<(f32, NavItem)> = items
+            .into_iter()
+            .map(|item| (self.ranked_score(&item), item))
+            .collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        ranked.truncate(80);
+        self.items = ranked.into_iter().map(|(_, item)| item).collect();
         self.selected = 0;
     }
 
@@ -1748,7 +1842,11 @@ impl SearchEverywhere {
             }
             self.provider_job = None;
         }
-        if self.provider_job.is_some() {
+        if self.poll_symbol_scan() {
+            // The query again, now with the scanned symbols.
+            self.last_query = "\0".into();
+        }
+        if self.provider_job.is_some() || self.symbols_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
         let file_index_changed = self
@@ -1764,17 +1862,7 @@ impl SearchEverywhere {
             {
                 self.start_providers(
                     root,
-                    paths
-                        .iter()
-                        .filter(|path| {
-                            path.strip_prefix(root)
-                                .unwrap_or(path)
-                                .to_string_lossy()
-                                .contains(&self.scope_filter)
-                        })
-                        .take(256)
-                        .cloned()
-                        .collect(),
+                    move || paths.as_ref().clone(),
                     self.provider_buffers.clone(),
                 );
             }
@@ -1908,14 +1996,14 @@ impl SearchEverywhere {
                     ui.label(egui::RichText::new("Text/endpoint snapshot: up to 256 files / 4 MiB; choose a path scope to refine.").small().color(theme.text_dim));
                     if self.tab == EverywhereTab::Git && self.providers.git_count >= self.git_limit && self.git_limit < 4096 && ui.button("Load more Git history").clicked() {
                             self.git_limit = (self.git_limit * 4).min(4096);
-                            let paths = self.providers.sources.iter().map(|(path,_)|path.clone()).collect();
-                            self.start_providers(root, paths, self.provider_buffers.clone());
+                            let paths: Vec<PathBuf> = self.providers.sources.iter().map(|(path,_)|path.clone()).collect();
+                            self.start_providers(root, move || paths, self.provider_buffers.clone());
                             self.last_query = "\0".into();
                     }
                 }
                 if self.include_non_project && self.index.library_pending && self.tab != EverywhereTab::Actions {
                     ui.label(egui::RichText::new("Indexing the interpreter's libraries… non-project results are incomplete").color(theme.text_dim).small());
-                } else if self.index.project_pending && self.tab != EverywhereTab::Actions {
+                } else if (self.index.project_pending || self.symbols_job.is_some()) && self.tab != EverywhereTab::Actions {
                     // Dumb mode: Go to Class / Symbol run on partial indexes.
                     ui.label(egui::RichText::new("Indexing the project… results may be incomplete").color(theme.text_dim).small());
                 }
@@ -2265,6 +2353,7 @@ mod tests {
             ..Default::default()
         };
         se.rescan_symbols(&s.0, 100.0, 5.0);
+        se.finish_symbol_scan();
         se.rebuild(&s.0, &keymap, &[]);
         assert_eq!(symbol_names(&se), vec!["Order"]);
         se.tab = EverywhereTab::Symbols;
@@ -2273,9 +2362,11 @@ mod tests {
         // Scanned at most every `max_age` seconds.
         std::fs::write(s.0.join("more.py"), "class OrderLine:\n    pass\n").unwrap();
         se.rescan_symbols(&s.0, 102.0, 5.0);
+        se.finish_symbol_scan();
         se.rebuild(&s.0, &keymap, &[]);
         assert!(!symbol_names(&se).contains(&"OrderLine".to_string()));
         se.rescan_symbols(&s.0, 106.0, 5.0);
+        se.finish_symbol_scan();
         se.rebuild(&s.0, &keymap, &[]);
         assert!(symbol_names(&se).contains(&"OrderLine".to_string()));
     }

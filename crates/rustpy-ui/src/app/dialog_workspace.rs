@@ -6,7 +6,6 @@ use rustpy_settings::dialogs::{self, Preferences};
 use serde_json::Value;
 #[derive(Default)]
 pub(super) struct State {
-    search_cache: std::cell::RefCell<std::collections::HashMap<(String, String), bool>>,
     pub prefs: Preferences,
     pub loaded: bool,
     pub options: bool,
@@ -439,61 +438,6 @@ impl IdeApp {
         self.keymap = Keymap::preset(&self.settings.keymap);
         self.shortcuts_applied = false;
         self.apply_ui_font_size(ctx);
-    }
-    pub(super) fn settings_option_matches(
-        &self,
-        page: settings_ui::SettingsPage,
-        filter: &str,
-    ) -> bool {
-        let key = (page.title().to_owned(), filter.to_owned());
-        if let Some(answer) = self.dialog_workspace.search_cache.borrow().get(&key) {
-            return *answer;
-        }
-        let answer = self.settings_option_matches_uncached(page, filter);
-        let mut cache = self.dialog_workspace.search_cache.borrow_mut();
-        if cache.len() > 4096 {
-            cache.clear();
-        }
-        cache.insert(key, answer);
-        answer
-    }
-    fn settings_option_matches_uncached(
-        &self,
-        page: settings_ui::SettingsPage,
-        filter: &str,
-    ) -> bool {
-        let words = filter.split_whitespace().collect::<Vec<_>>();
-        if words.is_empty() {
-            return true;
-        }
-        let default = Settings::default();
-        let current = serde_json::to_value(&self.settings).unwrap_or_default();
-        let defaults = serde_json::to_value(&default).unwrap_or_default();
-        for path in dialogs::leaves(&current) {
-            let label = path.join(" ").replace('_', " ");
-            if !words.iter().all(|word| label.to_lowercase().contains(word)) {
-                continue;
-            }
-            let mut probe = current.clone();
-            let existing = dialogs::at(&current, &path).cloned().unwrap_or_default();
-            let replacement = match existing {
-                Value::Bool(value) => Value::Bool(!value),
-                Value::String(value) => Value::String(format!("{value}_probe")),
-                Value::Number(_) => Value::from(12345),
-                _ => dialogs::at(&defaults, &path)
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            };
-            if !dialogs::replace(&mut probe, &path, replacement) {
-                continue;
-            }
-            if let Ok(candidate) = serde_json::from_value::<Settings>(probe) {
-                if settings_ui::page_modified(page, &self.settings, &candidate) {
-                    return true;
-                }
-            }
-        }
-        false
     }
     pub(super) fn settings_page_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let title = self.settings_ui.page.title();

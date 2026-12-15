@@ -1,9 +1,87 @@
 """Strict evidence evaluator for native RustPy measurements; no GUI imports."""
+import calendar
 import math
+import re
+import time
 
 LIMITS = {"cold_start_ms": 2000, "typing_p95_ms": 16, "completion_p95_ms": 100,
           "peak_tree_rss_bytes": 1_000_000_000, "cancellation_p95_ms": 100,
-          "watcher_ms": 2000}
+          "watcher_ms": 2000, "dialog_frame_ms": 1000}
+
+# The dialog stage's steps, in input-script order (each runs from its mark to the next).
+DIALOG_STEPS = ("settings-open", "settings-search", "search-everywhere", "search-everywhere-typing",
+                "go-to-file", "find-action", "menu-open")
+
+FREEZE_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z\s+WARN\s+rustpy_ui::freeze\] UI freeze: "
+                         r"(?:the UI thread has been busy for (\d+) ms \(last action: (.*?)\)\.|a frame took (\d+) ms \(last action: (.*)\)\s*$)")
+
+
+def freeze_warnings(log_text):
+    """RustPy's `UI freeze:` warnings, one per freeze.
+
+    The watchdog warns while a frame still runs and the frame warns again when it ends; both
+    describe one freeze, reported with the frame's final duration (unless the frame was shorter
+    than what the watchdog saw: then the two are different frames). Log times are UTC seconds,
+    so a freeze began between `earliest_epoch_s` and `latest_epoch_s` (both warnings narrow it).
+    """
+    def freeze(at, ms, action, ended):
+        return dict(at_epoch_s=at, ms=ms, action=action, ended=ended, earliest_epoch_s=at-ms/1000, latest_epoch_s=at+1-ms/1000)
+    found, busy = [], None
+    for line in log_text.splitlines():
+        match = FREEZE_LINE.match(line)
+        if not match:
+            continue
+        at = calendar.timegm(time.strptime(match[1], "%Y-%m-%dT%H:%M:%S"))
+        if match[2] is not None:
+            if busy: found.append(busy)
+            busy = freeze(at, int(match[2]), match[3], False)
+            continue
+        frame = freeze(at, int(match[4]), match[5], True)
+        if busy and (frame["ms"] < busy["ms"] or at - busy["at_epoch_s"] > frame["ms"]/1000+2):
+            found.append(busy)
+        elif busy and busy["earliest_epoch_s"] <= frame["latest_epoch_s"] and frame["earliest_epoch_s"] <= busy["latest_epoch_s"]:
+            frame["earliest_epoch_s"] = max(frame["earliest_epoch_s"], busy["earliest_epoch_s"])
+            frame["latest_epoch_s"] = min(frame["latest_epoch_s"], busy["latest_epoch_s"])
+        busy = None
+        found.append(frame)
+    if busy: found.append(busy)
+    return found
+
+
+def step_intervals(valid):
+    """(label, start_ns, end_ns) for every `mark`, up to the next mark (the last to +inf)."""
+    marks = [(r["data"].get("label"), r["epoch_ns"]) for r in valid if r.get("kind") == "script_step"]
+    return [(label, start, marks[i+1][1] if i+1 < len(marks) else math.inf) for i, (label, start) in enumerate(marks)]
+
+
+def step_of(epoch_ns, intervals):
+    return next((label for label, start, end in intervals if start <= epoch_ns < end), None)
+
+
+def dialog_timings(valid, freezes):
+    """Per dialog step: frames, worst frame, worst input frame (`typing_frame` rows come from the
+    editor only, so a dialog's typing is measured by its input frames) and freezes."""
+    intervals = step_intervals(valid)
+    steps = {label: dict(frames=0, input_frames=0, worst_frame_ms=None, worst_input_frame_ms=None, freezes=[]) for label, _, _ in intervals}
+    def worst(old, new): return new if old is None or new > old else old
+    for row in valid:
+        label = step_of(row["epoch_ns"], intervals)
+        if label is None: continue
+        data = row.get("data", {})
+        if row.get("kind") == "frame":
+            step = steps[label]
+            step["frames"] += 1
+            step["worst_frame_ms"] = worst(step["worst_frame_ms"], data["ms"])
+            if data.get("input"):
+                step["input_frames"] += 1
+                step["worst_input_frame_ms"] = worst(step["worst_input_frame_ms"], data["ms"])
+    unplaced = []
+    for freeze in freezes:
+        # The step running at the latest time the freeze can have begun.
+        label = step_of(int(freeze["latest_epoch_s"]*1e9), intervals)
+        entry = dict(ms=freeze["ms"], action=freeze["action"], ended=freeze["ended"], step=label)
+        (steps[label]["freezes"] if label else unplaced).append(entry)
+    return steps, unplaced
 
 
 def percentile(values, fraction=.95):
@@ -104,6 +182,22 @@ def evaluate(rows, run):
         latencies = [(r["epoch_ns"]-cancels[r["data"]["id"]])/1e6 for r in valid if r.get("kind") == "analysis_end" and r["data"].get("cancelled") and r["data"]["id"] in cancels and r["epoch_ns"] >= cancels[r["data"]["id"]]]
         p95 = percentile(latencies) if latencies else None
         check("cancellation_p95_ms", bool(latencies) and p95 < 100, {"samples":len(latencies),"p95":p95}, "actual superseded worker completion <100ms; not just cancel() return")
+    if run["stage"] == "dialogs":
+        # Dialogs and popups that native10k does not drive: Settings and its search field,
+        # Search Everywhere, Go to File, Find Action and a menu. Frame rows must be written
+        # (not count-only) so that each step has its worst frame.
+        freezes = run.get("freeze_warnings")
+        steps, unplaced = dialog_timings(valid, freezes or [])
+        check("frame_rows", any(r.get("kind") == "frame" for r in valid), sum(s["frames"] for s in steps.values()), "frame rows written (not count-only)")
+        all_freezes = [dict(f, step=label) for label, step in steps.items() for f in step["freezes"]] + unplaced
+        check("dialog_freezes", freezes is not None and not all_freezes, all_freezes if freezes is not None else "RustPy log not read",
+              "no `UI freeze` warning in the RustPy log")
+        for label in DIALOG_STEPS:
+            step = steps.get(label, {})
+            frame = step.get("worst_frame_ms")
+            check(f"worst_frame_ms:{label}", *gated(label, frame is not None and frame < LIMITS["dialog_frame_ms"],
+                  {k: step.get(k) for k in ("worst_frame_ms", "worst_input_frame_ms", "input_frames", "frames")}),
+                  f"<{LIMITS['dialog_frame_ms']} (the freeze detector's threshold)")
     if run["stage"] == "largefile":
         check("large_file_mode", any(v["large_file"] and v["document_lines"] >= 100_000 for v in viewports))
     return {"schema":1,"scope":"one stage only; not whole roadmap acceptance","status":"pass" if all(c["passed"] for c in checks) else "fail", "checks":checks,

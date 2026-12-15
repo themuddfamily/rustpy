@@ -28,7 +28,7 @@ pub(super) struct ProjectIndex {
     todo_settings: Option<rustpy_settings::todo::TodoSettings>,
     todo_scope_settings: Option<rustpy_settings::scopes::ScopeSettings>,
     todo_editors: Vec<(PathBuf, rustpy_text::DocumentId, u64)>,
-    contents_changed: bool,
+    pub(super) contents_changed: bool,
     /// A file or folder was created, removed or renamed since the last rebuild.
     pub structure_changed: bool,
     /// `.rustpy/project.json` changed on disk (a pull, an edit): reload the structure.
@@ -43,11 +43,31 @@ pub(super) struct ProjectIndex {
     unwatched: Vec<PathBuf>,
     /// Whether the window had the keyboard focus last frame.
     window_focused: Option<bool>,
+    /// The library directory changes the analysis has been refreshed for
+    /// (see `SymbolIndexes::library_changes`).
+    pub(super) library_changes_seen: u64,
 }
 
 impl ProjectIndex {
     /// Notes a file-system event; creations, deletions and renames change the file list.
-    pub(super) fn note_fs_event(&mut self, kind: &notify::EventKind) {
+    /// Events only in folders the walk of `roots` skips (`.rustpy` when the
+    /// workspace is saved, `.git`, `__pycache__`) change neither the list nor
+    /// the listed files' contents, so they start no rebuild.
+    pub(super) fn note_fs_event(
+        &mut self,
+        kind: &notify::EventKind,
+        paths: &[PathBuf],
+        roots: &[PathBuf],
+    ) {
+        if !paths.is_empty()
+            && paths.iter().all(|path| {
+                roots
+                    .iter()
+                    .any(|root| rustpy_project::files::never_listed(root, path))
+            })
+        {
+            return;
+        }
         self.contents_changed = true;
         if matches!(
             kind,
@@ -104,17 +124,27 @@ impl IdeApp {
     /// folder. Otherwise a change may be missing from it.
     pub(super) fn cached_list_is_current(&self, scope: &ProjectScope) -> bool {
         let idx = &self.project_index;
-        self.fs_watcher.is_some()
-            && idx.unwatched.is_empty()
+        self.watcher_covers_project()
             && !idx.structure_changed
             && !idx.files.is_building()
             && idx.files.scope().as_ref() == Some(scope)
+    }
+
+    /// Whether the file watcher runs and covers every walked folder, and has
+    /// not lost events since the last frame: then its events are a complete
+    /// account of what changed on disk in the project.
+    pub(super) fn watcher_covers_project(&self) -> bool {
+        self.fs_watcher.is_some()
+            && self.project_index.unwatched.is_empty()
+            && !self.fs_overflow.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The files of the project scope (Find Usages, refactorings, Structural
     /// Search, …): the cached list while it is current, else a walk of the disk
     /// now, so they never work from a list that misses a file.
     pub(super) fn scoped_project_files(&self) -> Vec<PathBuf> {
+        #[cfg(test)]
+        super::popup_frame_timing_tests::UI_FILE_LISTINGS.with(|n| n.set(n.get() + 1));
         let Some(scope) = self.project_scope() else {
             return Vec::new();
         };
@@ -389,10 +419,18 @@ impl IdeApp {
         {
             self.queue_open_file_reconciliation();
             self.reconcile_external_changes();
-            self.reload_analysis_from_disk();
-            self.project_index.structure_changed = true;
-            self.project_index.project_file_changed = true;
-            self.fs_dirty_since.get_or_insert(ctx.input(|i| i.time));
+            // While the watcher covers every walked folder its events already
+            // describe what changed meanwhile: switching back (from another
+            // program, or from one of the IDE's own windows such as Settings)
+            // then costs no walk, no re-read of the analysed files and no
+            // re-analysis of the open editors.
+            if !self.watcher_covers_project() {
+                self.reload_analysis_from_disk();
+                self.project_index.structure_changed = true;
+                self.project_index.project_file_changed = true;
+                self.project_index.contents_changed = true;
+                self.fs_dirty_since.get_or_insert(ctx.input(|i| i.time));
+            }
         }
         if let Some(rx) = &self.project_index.todos_rx {
             match rx.try_recv() {
@@ -655,18 +693,20 @@ mod tests {
     fn creations_and_deletions_change_the_file_list() {
         use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
         let mut idx = ProjectIndex::default();
-        idx.note_fs_event(&notify::EventKind::Modify(ModifyKind::Data(
-            DataChange::Content,
-        )));
+        idx.note_fs_event(
+            &notify::EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            &[],
+            &[],
+        );
         assert!(!idx.structure_changed, "saving a file keeps the list");
-        idx.note_fs_event(&notify::EventKind::Create(CreateKind::File));
+        idx.note_fs_event(&notify::EventKind::Create(CreateKind::File), &[], &[]);
         assert!(idx.structure_changed);
         for kind in [
             notify::EventKind::Remove(RemoveKind::Folder),
             notify::EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
         ] {
             let mut idx = ProjectIndex::default();
-            idx.note_fs_event(&kind);
+            idx.note_fs_event(&kind, &[], &[]);
             assert!(idx.structure_changed, "{kind:?}");
         }
     }
@@ -797,6 +837,95 @@ mod tests {
     }
 
     #[test]
+    fn workspace_saves_in_the_project_folder_do_not_rebuild_the_list() {
+        let dir = Scratch::new();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join(".rustpy")).unwrap();
+        std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
+        let mut app = app_with_project(&root);
+        // macOS reports the files created just before the watcher started a
+        // moment later; let those reports and their rebuild pass first.
+        let settle = std::time::Instant::now();
+        pump_until(&mut app, "the start-up reports settle", |app| {
+            settle.elapsed().as_millis() >= 1500
+                && app.fs_dirty_since.is_none()
+                && !app.project_index.files.is_building()
+        });
+        let generation = app.project_index.files.generation();
+        // What an autosave does: a temporary file renamed over workspace.json,
+        // a lock file created and removed; and Python writing bytecode.
+        let tmp = root.join(".rustpy/.workspace.1.tmp");
+        std::fs::write(&tmp, "{}").unwrap();
+        std::fs::rename(&tmp, root.join(".rustpy/workspace.json")).unwrap();
+        std::fs::write(root.join(".rustpy/workspace.lock"), "").unwrap();
+        std::fs::remove_file(root.join(".rustpy/workspace.lock")).unwrap();
+        std::fs::create_dir_all(root.join("__pycache__")).unwrap();
+        std::fs::write(root.join("__pycache__/a.cpython-314.pyc"), "").unwrap();
+        pump_until(&mut app, "the watcher reports the saves", |app| {
+            app.fs_dirty_since.is_some()
+        });
+        pump_until(&mut app, "the burst is handled", |app| {
+            app.fs_dirty_since.is_none()
+        });
+        assert!(!app.project_index.structure_changed);
+        assert!(!app.project_index.files.is_building());
+        assert_eq!(
+            app.project_index.files.generation(),
+            generation,
+            "no walk for files the list never contains"
+        );
+        // A new source file still rebuilds the list.
+        let b = root.join("b.py");
+        std::fs::write(&b, "b = 2\n").unwrap();
+        pump_until(&mut app, "b.py is listed", |app| indexed(app, &b));
+        assert_ne!(app.project_index.files.generation(), generation);
+    }
+
+    #[test]
+    fn git_status_is_read_off_the_ui_thread_and_only_when_asked() {
+        let dir = Scratch::new();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
+        rustpy_vcs::GitRepo::init(&root).unwrap();
+        let mut app = app_with_project(&root);
+        app.project.as_mut().unwrap().git = rustpy_vcs::GitRepo::discover(&root);
+        let wait = |app: &mut IdeApp, now: f64| {
+            let start = std::time::Instant::now();
+            while app.git_status_job.is_some() {
+                assert!(start.elapsed().as_secs() < 20, "git status finishes");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                app.refresh_git(now);
+            }
+        };
+        app.refresh_git(1.0);
+        assert!(
+            app.git_status_job.is_some(),
+            "the first frame starts a refresh"
+        );
+        wait(&mut app, 1.0);
+        let status = &app.project.as_ref().unwrap().tree.vcs_status;
+        assert_eq!(
+            status.get(&root.join("a.py")),
+            Some(&rustpy_vcs::FileStatus::Untracked)
+        );
+        // Frames while nothing changes: no status refresh, however long.
+        for now in [3.5, 10.0, 60.0] {
+            app.refresh_git(now);
+            assert!(app.git_status_job.is_none(), "no poll at {now} s");
+        }
+        // A watcher event or a Git operation asks for one.
+        app.project.as_mut().unwrap().git_refreshed = -100.0;
+        app.refresh_git(61.0);
+        assert!(app.git_status_job.is_some());
+        wait(&mut app, 61.0);
+        // Without a watcher the status is polled as before.
+        app.fs_watcher = None;
+        app.refresh_git(64.0);
+        assert!(app.git_status_job.is_some());
+        wait(&mut app, 64.0);
+    }
+
+    #[test]
     fn the_list_is_not_trusted_when_changes_may_be_missed() {
         let dir = Scratch::new();
         let root = dunce::canonicalize(dir.path()).unwrap();
@@ -841,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_back_to_the_window_and_explicit_refreshes_rebuild_the_list() {
+    fn switching_back_rescans_only_unwatched_projects_and_explicit_refreshes_rebuild_the_list() {
         let dir = Scratch::new();
         let root = dunce::canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
@@ -865,17 +994,37 @@ mod tests {
             )
             .drop_without_applying_deltas();
         };
+        let analysis = app.project.as_ref().unwrap().analysis.clone();
+        let revision = || analysis.revision_excluding(Path::new("<none>"));
+        let before = revision();
         frame(&mut app, true);
         assert!(!app.project_index.structure_changed && app.fs_dirty_since.is_none());
+        // Back from another program or from one of the IDE's own windows
+        // (Settings, Go to Line): the watcher covers the project, so its events
+        // already tell what changed. Nothing is walked or analysed again.
+        for _ in 0..3 {
+            frame(&mut app, false);
+            frame(&mut app, true);
+        }
+        assert!(
+            !app.project_index.structure_changed
+                && !app.project_index.project_file_changed
+                && app.fs_dirty_since.is_none(),
+            "a covered project is not rescanned on every window switch"
+        );
+        assert_eq!(revision(), before, "the analysis keeps what it read");
+        // Where changes may go unreported (a folder the watcher cannot cover),
+        // switching back rescans: the list, project.json and the analysis.
+        app.note_unwatched(&root.join("sub"), "inotify watch limit reached");
         frame(&mut app, false);
-        assert!(!app.project_index.structure_changed);
-        // Back from another program (that may have changed files unreported).
         frame(&mut app, true);
         assert!(
             app.project_index.structure_changed
                 && app.project_index.project_file_changed
                 && app.fs_dirty_since.is_some()
         );
+        assert_ne!(revision(), before);
+        app.project_index.unwatched.clear();
         // Changes the watcher missed: Reload All from Disk, Invalidate Caches and
         // the Project view's Refresh rebuild the list.
         app.fs_watcher = None;

@@ -47,6 +47,8 @@ From a PowerShell window the same run is
 | `-KeepNvda` | keep the portable NVDA folder for manual checks |
 | `-Audible` | let the private NVDA speak with its default voice |
 | `-NvdaInstaller <exe>` | use an already downloaded `nvda_2026.3.2.exe` (the SHA-256 must match) |
+| `-NoOpenGl2` | the machine has no OpenGL 2.0 driver: also check that RustPy draws with Direct3D 12 |
+| `-SpeechLatencyWarnMs <ms>` | warn when NVDA takes longer to answer a key press (default by renderer, see below) |
 
 Exit code 0: all checks passed; 1: a check failed; 2: the run could not be set
 up (for example no download); 3: refused because NVDA is running.
@@ -57,8 +59,8 @@ up (for example no download); 3: refused because NVDA is running.
   and log folders) on a throw-away project of three files; the script waits for
   the main window through UI Automation and replays a tour with RustPy's own
   `--input-script`: Find Action, Settings, Go to File, opening a file, typing,
-  the completion popup, the File menu, the Project and Structure tool windows
-  and the terminal. Each `mark` of the script appears in RustPy's performance
+  the completion popup, typing in the Settings search field, the File menu,
+  the Project and Structure tool windows and the terminal. Each `mark` of the script appears in RustPy's performance
   trace, and the script takes a screenshot of the window at that moment. RustPy
   must take its own final screenshot, exit by itself with code 0 and leave no
   child process (the terminal's shell included). Windows build, display scale
@@ -87,14 +89,49 @@ opens the terminal and closes the window (`WM_CLOSE`): the "Exit RustPy"
 question must take the focus on "Terminate and Exit", and Space must exit
 RustPy with code 0 and leave no child process. The portable NVDA is quit with its own
   `-q` and deleted.
+- **Timings.** For both parts: the time from the process start to the main
+  window (and, in Part A, to RustPy's first frame); every UI freeze RustPy
+  logged (`UI freeze: ...`, the UI thread busy for 1 s or more) with its
+  duration, the last action and the script step that was running (a tour step
+  between two marks in Part A, a stop in Part B); the worst input frame, the
+  highest p95 and the median p50 of RustPy's `frames with input` summaries;
+  the slowest background tasks and analyses. In Part B, for every stop that
+  sent keys, the time from each key press NVDA logged to the next thing it said
+  with RustPy in front (the longest per stop; when the script sends several
+  keys before anything is said, such as the letters of a typed word, from the
+  last of them). Any freeze **fails** its part's check. A stop slower than the
+  speech limit is a **warning**: 500 ms with a graphics driver,
+  1000 ms with software OpenGL (llvmpipe), 5000 ms when RustPy draws on the
+  CPU (WARP, softpipe), or `-SpeechLatencyWarnMs`. Measured without a freeze,
+  the slowest key took 0.26 s on a PC with a graphics driver, 0.28 s with
+  llvmpipe on a hosted runner and 3.8 s with WARP; the 1.9 s freeze when
+  typing in the Settings search field took 1.4 to 2.2 s. The timings are in
+  `results.json` (`timings`) and at the end of `summary.txt`.
 
 The zip holds `results.json` (every check with pass/fail, every stop with its
-speech and focus, machine information), `summary.txt` (the console output),
-`nvda.log`, `uia-*.txt`, `screenshots/*.png`, RustPy's logs
+speech and focus, the timings, machine information), `summary.txt` (the console
+output), `nvda.log`, `uia-*.txt`, `screenshots/*.png`, RustPy's logs
 (`rustpy-a.log`, `rustpy-b.log`) and the input script. Work files live in
 `C:\Users\Public\rustpy-nvda-acceptance-*` so that window titles, logs and
 screenshots do not contain your user name; your user name, profile path and
-computer name are replaced in the text files. The folder is deleted at the end.
+computer name are replaced in the text files.
+
+NVDA reads whatever is in front, and Windows notifications too. The script
+samples which process owns the foreground window every 25 ms, and only what
+NVDA said, the keys it saw and its warnings while RustPy or NVDA was in front
+reach `nvda.log` and `results.json`; every run of entries written while another
+program (or the script's own console window) was in front is replaced by one
+line saying how many were removed. NVDA's start-up and shutdown lines are kept.
+Speech that is Windows' announcement of another program's notification ("New
+notification from ...") is removed even with RustPy in front, and mail-style
+addresses are hidden. Screenshots are taken only while RustPy is in front.
+
+The work folder is deleted at the end. Programs started from it that still
+run are stopped first; NVDA's helper library is loaded into other programs
+while NVDA runs, so the script asks every window to handle a message (which
+makes Windows unload it) and retries for about 15 seconds. If the folder still
+cannot be removed, the script names the programs that have one of its files
+loaded.
 
 ### On GitHub Actions
 

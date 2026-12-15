@@ -7,7 +7,7 @@ impl IdeApp {
         self.everywhere.clear_providers();
         if let Some(project) = &self.project {
             let root = project.root.clone();
-            let files = self.project_files();
+            let files = self.provider_files();
             let buffers = self
                 .tabs
                 .iter()
@@ -15,7 +15,36 @@ impl IdeApp {
                 .take(32)
                 .filter_map(|tab| Some((tab.state.path.clone()?, tab.state.doc.text())))
                 .collect();
-            self.everywhere.start_providers(&root, files, buffers);
+            self.everywhere
+                .start_providers(&root, files, Arc::new(buffers));
+        }
+    }
+
+    /// The project's files for the Search Everywhere providers, without those
+    /// the editor settings ignore. Listed on the providers' worker thread: the
+    /// cached list while it is current, else a walk of the disk there. Opening
+    /// the popup costs the same in a project of any size.
+    fn provider_files(&self) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
+        let scope = self.project_scope();
+        let cached = scope
+            .as_ref()
+            .filter(|scope| self.cached_list_is_current(scope))
+            .and_then(|_| self.project_index.files.files());
+        let ignored = self.settings.editor.preferences.ignored_patterns.clone();
+        move || {
+            let kept = |path: &PathBuf| {
+                !path.components().any(|part| {
+                    rustpy_settings::editor_pages::matches(&ignored, Path::new(part.as_os_str()))
+                })
+            };
+            match (cached, scope) {
+                (Some(files), _) => files.iter().filter(|path| kept(path)).cloned().collect(),
+                (None, Some(scope)) => rustpy_project::files::project_files_in(&scope)
+                    .into_iter()
+                    .filter(kept)
+                    .collect(),
+                (None, None) => Vec::new(),
+            }
         }
     }
     pub(super) fn handle_search_destination(
