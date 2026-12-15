@@ -207,6 +207,8 @@ mod plugin_runtime;
 mod plugin_scripting;
 mod plugin_vim;
 mod plugins_ui;
+#[cfg(test)]
+mod popup_frame_timing_tests;
 mod profiler_ui;
 mod project_dialogs;
 mod project_index;

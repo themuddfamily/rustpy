@@ -115,6 +115,8 @@ impl IdeApp {
     /// Search, …): the cached list while it is current, else a walk of the disk
     /// now, so they never work from a list that misses a file.
     pub(super) fn scoped_project_files(&self) -> Vec<PathBuf> {
+        #[cfg(test)]
+        super::popup_frame_timing_tests::UI_FILE_LISTINGS.with(|n| n.set(n.get() + 1));
         let Some(scope) = self.project_scope() else {
             return Vec::new();
         };
