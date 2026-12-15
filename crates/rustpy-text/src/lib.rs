@@ -5,6 +5,7 @@ mod document;
 mod encoding;
 mod marker;
 mod position;
+mod snapshot;
 mod undo;
 pub mod util;
 
@@ -18,6 +19,7 @@ pub use encoding::{
 };
 pub use position::{line_column, line_offset, text_position, ColumnUnits, TextIndex, TextPosition};
 pub use rustpy_core::{Position, TextRange, TextSize};
+pub use snapshot::{whole_text_copies_on_this_thread, TextSnapshot};
 pub use undo::{HistoryEntry, HistoryError, HistoryId, Transaction, TransactionToken};
 
 pub use marker::{

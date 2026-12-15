@@ -87,12 +87,31 @@ pub fn reserve_rows_with_extra(
     line_to_row: &mut [Option<usize>],
     extra: &[usize],
 ) -> HeaderRows {
+    match header_lines(state, display, extra) {
+        Some(headers) => reserve_header_rows(&headers, rows, subrows, line_to_row),
+        None => HeaderRows::default(),
+    }
+}
+
+/// The lines that get a Code Vision header, as [`reserve_rows_with_extra`]
+/// places them (sorted, distinct): `None` when no header is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderLines {
+    pub inline: bool,
+    pub lines: Vec<usize>,
+}
+
+pub fn header_lines(
+    state: &EditorState,
+    display: Option<&Display>,
+    extra: &[usize],
+) -> Option<HeaderLines> {
     let display = display.filter(|display| display.matches(state));
     if display.is_none() && extra.is_empty() {
-        return HeaderRows::default();
+        return None;
     }
     if state.preferences.code_vision_position == "hidden" {
-        return HeaderRows::default();
+        return None;
     }
     let mut lines = BTreeMap::new();
     for line in extra {
@@ -104,9 +123,23 @@ pub fn reserve_rows_with_extra(
     for author in display.into_iter().flat_map(|display| &display.authors) {
         lines.insert(author.lines.start, ());
     }
-    if state.preferences.code_vision_position == "inline" {
+    Some(HeaderLines {
+        inline: state.preferences.code_vision_position == "inline",
+        lines: lines.into_keys().collect(),
+    })
+}
+
+/// [`reserve_rows_with_extra`] for the header lines `header_lines` gave.
+pub fn reserve_header_rows(
+    header: &HeaderLines,
+    rows: &mut Vec<usize>,
+    subrows: &mut Vec<u32>,
+    line_to_row: &mut [Option<usize>],
+) -> HeaderRows {
+    let lines = &header.lines;
+    if header.inline {
         let headers = lines
-            .keys()
+            .iter()
             .filter_map(|line| {
                 line_to_row
                     .get(*line)
@@ -125,7 +158,7 @@ pub fn reserve_rows_with_extra(
     let mut output_subrows = Vec::with_capacity(subrows.len() + lines.len());
     for (&line, &subrow) in rows.iter().zip(subrows.iter()) {
         if subrow == 0 {
-            if lines.contains_key(&line) {
+            if lines.binary_search(&line).is_ok() {
                 headers.push(HeaderRow {
                     row: output_rows.len(),
                     line,

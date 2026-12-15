@@ -63,8 +63,8 @@ impl Cache {
         if let Some(patterns) = &self.patterns {
             // Large documents are skipped before flattening; same limit as scanner.
             if u32::from(doc.len()) <= 1024 * 1024 {
-                let source = doc.text();
-                for item in patterns.scan(&source, &key.2) {
+                let source = doc.snapshot();
+                for item in patterns.scan_snapshot(&source, &key.2) {
                     let first = key
                         .2
                         .partition_point(|range| range.end() <= item.range.start());

@@ -12,6 +12,7 @@ use crate::marker::{
     Affinity, DocumentId, JournalCursor, MarkerError, MarkerId, MarkerPosition, MarkerStore,
     PointDeletion, RangeDeletion,
 };
+use crate::snapshot::TextSnapshot;
 use crate::undo::{HistoryEntry, HistoryError, HistoryId, Step, TransactionToken, UndoHistory};
 
 /// A caret with an anchor; `anchor == head` means no selection.
@@ -357,6 +358,12 @@ impl Document {
     pub fn text(&self) -> String {
         self.read().text()
     }
+    /// The text of the current version as one immutable snapshot that every
+    /// consumer of this version shares (see [`TextSnapshot`]): taking it costs
+    /// no copy of the text, and the text it builds is built once per version.
+    pub fn snapshot(&self) -> TextSnapshot {
+        self.read().snapshot()
+    }
     pub fn len(&self) -> TextSize {
         self.read().len()
     }
@@ -591,6 +598,9 @@ pub(crate) struct DocumentData {
     marker_frames: Vec<(TransactionToken, MarkerStore)>,
     /// Recent `(version_after, edits)` pairs for incremental consumers.
     change_log: VecDeque<(u64, Vec<Edit>)>,
+    /// The shared text snapshot of the newest version asked for; replaced
+    /// when a later version is asked for.
+    snapshot: std::sync::Mutex<Option<TextSnapshot>>,
 }
 
 impl Default for DocumentData {
@@ -623,6 +633,7 @@ impl DocumentData {
             markers: MarkerStore::new(),
             marker_frames: Vec::new(),
             change_log: VecDeque::new(),
+            snapshot: std::sync::Mutex::new(None),
         }
     }
 
@@ -669,6 +680,7 @@ impl DocumentData {
         *self = loaded;
         self.version = version + 1;
         self.read_only = read_only;
+        *self.snapshot.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         // A reload is a new incarnation, even if its source was edited or marked.
         // Preserve loaded content/save identities, but expire all external handles.
         self.incarnation = Arc::new(());
@@ -1028,7 +1040,20 @@ impl DocumentData {
         &self.rope
     }
     pub fn text(&self) -> String {
+        crate::snapshot::note_whole_text_copy();
         self.rope.to_string()
+    }
+    /// The text of this version, shared with every other caller for it.
+    pub fn snapshot(&self) -> TextSnapshot {
+        let mut cached = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        match &*cached {
+            Some(snapshot) if snapshot.version() == self.version => snapshot.clone(),
+            _ => {
+                let snapshot = TextSnapshot::new(self.version, self.rope.clone());
+                *cached = Some(snapshot.clone());
+                snapshot
+            }
+        }
     }
     pub fn len(&self) -> TextSize {
         TextSize::new(self.rope.len_bytes() as u32)
@@ -1253,6 +1278,7 @@ impl DocumentData {
         *self = Self::new(text);
         self.version = version + 1;
         self.read_only = read_only;
+        *self.snapshot.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Replaces the entire text as a single undoable step.
@@ -1646,6 +1672,7 @@ impl DocumentData {
         }
         self.markers.finish_lines(&self.rope);
         self.version += 1;
+        *self.snapshot.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
         self.change_log.push_back((self.version, edits.to_vec()));
         if self.change_log.len() > CHANGE_LOG_LIMIT {
             self.change_log.pop_front();
@@ -2166,5 +2193,49 @@ mod tests {
             d.word_range_at(ts(14)),
             Some(TextRange::new(ts(10), ts(14)))
         );
+    }
+
+    /// Every consumer of one version shares one snapshot and one copy of its
+    /// text; an edit, an undo, a redo and a reload each give a new one with
+    /// the new text, and a handle sharing the document sees the same one.
+    #[test]
+    fn text_snapshot_is_shared_per_version_and_refreshed_by_every_change() {
+        let mut d = Document::new("abc\n");
+        let other = d.share();
+        let first = d.snapshot();
+        assert!(!first.is_materialized(), "taking a snapshot copies nothing");
+        assert!(TextSnapshot::ptr_eq(&first, &other.snapshot()));
+        assert!(Arc::ptr_eq(
+            &first.shared_text(),
+            &other.snapshot().shared_text()
+        ));
+        assert_eq!(first.text(), "abc\n");
+        assert_eq!(first.version(), d.version());
+
+        let c = [Selection::caret(ts(1))];
+        d.edit(
+            vec![Edit::insert(ts(1), "XY")],
+            &c,
+            &[Selection::caret(ts(3))],
+            EditGroup::Open,
+            None,
+        )
+        .unwrap();
+        let edited = d.snapshot();
+        assert!(!TextSnapshot::ptr_eq(&first, &edited));
+        assert_eq!(edited.text(), "aXYbc\n");
+        assert_eq!(first.text(), "abc\n", "an old snapshot keeps its text");
+        assert!(TextSnapshot::ptr_eq(&edited, &other.snapshot()));
+
+        d.undo();
+        assert_eq!(d.snapshot().text(), "abc\n");
+        assert_eq!(d.snapshot().version(), d.version());
+        d.redo();
+        assert_eq!(d.snapshot().text(), "aXYbc\n");
+        d.reload_from_bytes(b"reloaded\r\n").unwrap();
+        assert_eq!(d.snapshot().text(), "reloaded\n");
+        d.reset("reset");
+        assert_eq!(other.snapshot().text(), "reset");
+        assert_eq!(d.snapshot().text(), d.text());
     }
 }

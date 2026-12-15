@@ -43,6 +43,18 @@ impl Patterns {
     /// No matches in strings/code; continuation requires consecutive comment
     /// lines and greater indentation AFTER the comment delimiter than marker.
     pub fn scan(&self, source: &str, comments: &[TextRange]) -> Vec<Item> {
+        self.scan_source(source, comments)
+    }
+    /// [`Self::scan`] over a document snapshot's rope: reads the comments and
+    /// the line breaks between them without building the whole text.
+    pub fn scan_snapshot(
+        &self,
+        source: &rustpy_text::TextSnapshot,
+        comments: &[TextRange],
+    ) -> Vec<Item> {
+        self.scan_source(source, comments)
+    }
+    fn scan_source(&self, source: &(impl Source + ?Sized), comments: &[TextRange]) -> Vec<Item> {
         if source.len() > 1024 * 1024 {
             return Vec::new();
         }
@@ -59,10 +71,10 @@ impl Patterns {
             let Some(comment) = source.get(start..usize::from(range.end())) else {
                 continue;
             };
-            let Some(gap) = source.get(source_cursor..start) else {
+            let Some(gap) = source.newlines(source_cursor..start) else {
                 continue;
             };
-            source_line += gap.bytes().filter(|byte| *byte == b'\n').count();
+            source_line += gap;
             let mut offset = usize::from(range.start());
             for raw in comment.split_inclusive('\n') {
                 let line = source_line;
@@ -77,11 +89,15 @@ impl Patterns {
                 let base = offset + (raw.trim_end_matches(['\r', '\n']).len() - content.len());
                 let indent = content.len() - content.trim_start().len();
                 let mut matches = Vec::new();
-                let mut iterators = self
-                    .regex
-                    .iter()
-                    .map(|(regex, color)| (regex.find_iter(content).peekable(), *color))
-                    .collect::<Vec<_>>();
+                // Most comments hold no marker: no match state for them.
+                let mut iterators = if self.regex.iter().any(|(regex, _)| regex.is_match(content)) {
+                    self.regex
+                        .iter()
+                        .map(|(regex, color)| (regex.find_iter(content).peekable(), *color))
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
                 // Merge bounded iterator heads: a dense earlier configured regex
                 // cannot hide an earlier source match from a later regex.
                 while matches.len() < 5000 {
@@ -156,6 +172,46 @@ impl Patterns {
             source_cursor = offset;
         }
         out
+    }
+}
+/// Text a TODO scan reads: the comments and the line breaks between them.
+trait Source {
+    fn len(&self) -> usize;
+    fn get(&self, range: std::ops::Range<usize>) -> Option<std::borrow::Cow<'_, str>>;
+    /// Line feeds in `range`; `None` when it is not a valid range of the text.
+    fn newlines(&self, range: std::ops::Range<usize>) -> Option<usize>;
+}
+impl Source for str {
+    fn len(&self) -> usize {
+        str::len(self)
+    }
+    fn get(&self, range: std::ops::Range<usize>) -> Option<std::borrow::Cow<'_, str>> {
+        str::get(self, range).map(std::borrow::Cow::Borrowed)
+    }
+    fn newlines(&self, range: std::ops::Range<usize>) -> Option<usize> {
+        str::get(self, range).map(|gap| gap.bytes().filter(|byte| *byte == b'\n').count())
+    }
+}
+impl Source for rustpy_text::TextSnapshot {
+    fn len(&self) -> usize {
+        self.rope().len_bytes()
+    }
+    fn get(&self, range: std::ops::Range<usize>) -> Option<std::borrow::Cow<'_, str>> {
+        if range.start > range.end {
+            return None;
+        }
+        let slice = self.rope().get_byte_slice(range)?;
+        Some(match slice.as_str() {
+            Some(text) => std::borrow::Cow::Borrowed(text),
+            None => std::borrow::Cow::Owned(slice.to_string()),
+        })
+    }
+    fn newlines(&self, range: std::ops::Range<usize>) -> Option<usize> {
+        if range.start > range.end {
+            return None;
+        }
+        let gap = self.rope().get_byte_slice(range)?;
+        Some(gap.bytes().filter(|byte| *byte == b'\n').count())
     }
 }
 /// Display text is capped independently of the authoritative full source range.
@@ -245,6 +301,43 @@ pub(crate) fn contexts(
 mod tests {
     use super::*;
     use rustpy_settings::todo::TodoPattern;
+    /// The editor scans a document snapshot's rope, not a copy of its text:
+    /// the same items as scanning the text, also for comments split across
+    /// the rope's chunks, continuation lines, multi-byte text and a comment
+    /// range that does not fall on character boundaries (skipped by both).
+    #[test]
+    fn scanning_a_snapshot_finds_what_scanning_its_text_finds() {
+        let settings = TodoSettings {
+            multiline: true,
+            ..Default::default()
+        };
+        let patterns = Patterns::compile(&settings).unwrap();
+        let mut source = String::new();
+        for i in 0..400 {
+            source.push_str(&format!("value_{i} = 'π # TODO not a comment'\n"));
+            if i % 7 == 0 {
+                source.push_str(&format!("# TODO fix {i} ünïcode 😀\n#   continued {i}\n"));
+            } else {
+                source.push_str("# plain comment\n");
+            }
+        }
+        let snapshot = rustpy_text::TextSnapshot::from(source.as_str());
+        let mut comments = python_comments(&source);
+        let expected = patterns.scan(&source, &comments);
+        assert!(expected.len() > 50);
+        assert!(expected.iter().any(|item| item.text.contains('\n')));
+        assert_eq!(patterns.scan_snapshot(&snapshot, &comments), expected);
+        // Inside the "π" of the first line: not a character boundary.
+        let pi = source.find('π').unwrap() as u32;
+        comments.insert(
+            0,
+            TextRange::new(TextSize::new(pi + 1), TextSize::new(pi + 3)),
+        );
+        assert_eq!(
+            patterns.scan_snapshot(&snapshot, &comments),
+            patterns.scan(&source, &comments)
+        );
+    }
     #[test]
     fn custom_case_color_unicode_and_lexical_comment_authority() {
         let settings = TodoSettings {
