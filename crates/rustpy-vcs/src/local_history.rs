@@ -200,10 +200,11 @@ fn store_with_policy(
     };
     let dir = file_dir(base, root, path);
     let entries = list_entries(&dir);
+    // Only a snapshot of the same size can hold the same text: others are
+    // not read back.
     let unchanged = entries.first().is_some_and(|newest| {
-        std::fs::read_to_string(&newest.file)
-            .map(|t| t == text)
-            .unwrap_or(false)
+        std::fs::metadata(&newest.file).is_ok_and(|meta| meta.len() == text.len() as u64)
+            && std::fs::read(&newest.file).is_ok_and(|bytes| bytes == text.as_bytes())
     });
     if std::fs::create_dir_all(&dir).is_err() {
         return false;

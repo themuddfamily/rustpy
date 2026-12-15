@@ -21,7 +21,8 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// A document checkpoint for the background writer.
 struct Snapshot {
     path: PathBuf,
-    text: String,
+    /// Built by the writer task, off the UI thread.
+    text: rustpy_text::TextSnapshot,
     label: &'static str,
     kind: EventKind,
     time: i64,
@@ -201,14 +202,14 @@ impl IdeApp {
                     // Opening and renaming are checkpointed at once.
                     None => runtime.queued.push(Snapshot {
                         path: path.clone(),
-                        text: tab.state.doc.text(),
+                        text: tab.state.doc.snapshot(),
                         label: "Opened",
                         kind: EventKind::Opened,
                         time: now,
                     }),
                     Some((_, old)) if old != path => runtime.queued.push(Snapshot {
                         path: path.clone(),
-                        text: tab.state.doc.text(),
+                        text: tab.state.doc.snapshot(),
                         label: if tab.state.doc.is_modified() {
                             "Editor change"
                         } else {
@@ -240,7 +241,7 @@ impl IdeApp {
             if let Some((_, _, label, time)) = due.then(|| runtime.changed.remove(&id)).flatten() {
                 runtime.queued.push(Snapshot {
                     path: path.clone(),
-                    text: tab.state.doc.text(),
+                    text: tab.state.doc.snapshot(),
                     label,
                     kind: EventKind::Changed,
                     time,
@@ -334,7 +335,7 @@ impl IdeApp {
             if let Some(path) = &tab.state.path {
                 self.local_history_runtime.queued.push(Snapshot {
                     path: path.clone(),
-                    text: tab.state.doc.text(),
+                    text: tab.state.doc.snapshot(),
                     label,
                     kind: EventKind::Changed,
                     time: *time,
@@ -582,7 +583,13 @@ impl IdeApp {
 fn write_snapshots(base: &Path, root: Option<&Path>, snapshots: &[Snapshot]) {
     let mut events = Vec::new();
     for snapshot in snapshots {
-        history_store::snapshot_text(base, root, &snapshot.path, &snapshot.text, snapshot.label);
+        history_store::snapshot_text(
+            base,
+            root,
+            &snapshot.path,
+            snapshot.text.text(),
+            snapshot.label,
+        );
         events.push(HistoryEvent {
             path: snapshot.path.clone(),
             kind: snapshot.kind.clone(),

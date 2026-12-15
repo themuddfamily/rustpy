@@ -740,14 +740,16 @@ impl TextSync {
 
     /// Starts pushing the text `text()` returns for `version` of `path`,
     /// unless a push is in flight (the next frame starts the newest one).
-    /// False when nothing started.
+    /// False when nothing started. The snapshot's text is built (or shared,
+    /// when another consumer of the version built it) by the push, off the
+    /// UI thread.
     pub fn push_in_background(
         &mut self,
         analysis: &Arc<Analysis>,
         path: &Path,
         document: rustpy_text::DocumentId,
         version: u64,
-        text: impl FnOnce() -> String,
+        text: impl FnOnce() -> rustpy_text::TextSnapshot,
     ) -> bool {
         let mut job = self.job.lock().unwrap_or_else(|e| e.into_inner());
         if job.is_some() {
@@ -763,9 +765,9 @@ impl TextSync {
                 // database with this text already.
                 if !db
                     .cached_file_for_path(&rustpy_core::vfs::normalize_path(&target))
-                    .is_some_and(|file| file.is_open && *file.text == *text)
+                    .is_some_and(|file| file.is_open && *file.text == *text.text())
                 {
-                    db.set_file_text(&target, &text);
+                    db.set_file_text(&target, text.text());
                 }
                 Ok(())
             });

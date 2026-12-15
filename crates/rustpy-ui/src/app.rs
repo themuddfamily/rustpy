@@ -2509,13 +2509,13 @@ impl IdeApp {
                 if usize::from(tab.state.doc.len()) < analysis_jobs::BACKGROUND_SYNC_BYTES {
                     self.bg
                         .text_sync
-                        .push_now(&analysis, &path, &tab.state.doc.text());
+                        .push_now(&analysis, &path, tab.state.doc.snapshot().text());
                     tab.state.synced_version = Some(v);
                 } else {
                     let doc = &tab.state.doc;
                     self.bg
                         .text_sync
-                        .push_in_background(&analysis, &path, document, v, || doc.text());
+                        .push_in_background(&analysis, &path, document, v, || doc.snapshot());
                 }
             }
         }

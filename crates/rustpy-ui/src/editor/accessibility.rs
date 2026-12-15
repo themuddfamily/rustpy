@@ -43,21 +43,22 @@ pub(crate) fn status(state: &EditorState) -> String {
 }
 
 pub(crate) fn editor(resp: &egui::Response, state: &EditorState, focused: bool) {
-    let name = state
-        .path
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map(|p| p.to_string_lossy())
-        .unwrap_or_else(|| "Untitled".into());
-    let name: String = name.chars().take(256).collect();
     resp.widget_info(|| {
+        let name = state
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|p| p.to_string_lossy())
+            .unwrap_or_else(|| "Untitled".into());
+        let name: String = name.chars().take(256).collect();
         egui::WidgetInfo::labeled(
             egui::WidgetType::Other,
             true,
             format!("Source editor: {name}"),
         )
     });
-    resp.ctx.accesskit_node_builder(resp.id, |node| {
+    // `None` with AccessKit off: then nothing below is built.
+    let accesskit = resp.ctx.accesskit_node_builder(resp.id, |node| {
         node.set_role(egui::accesskit::Role::Group);
         // While focused, the live region below speaks every caret move; a
         // description changing in step made Orca speak each move twice
@@ -69,7 +70,7 @@ pub(crate) fn editor(resp: &egui::Response, state: &EditorState, focused: bool) 
             node.set_read_only();
         }
     });
-    if focused {
+    if focused && accesskit.is_some() {
         crate::a11y::announce(&resp.ctx, resp.id, &status(state));
     }
 }

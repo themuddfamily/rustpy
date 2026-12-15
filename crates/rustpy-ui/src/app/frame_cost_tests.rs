@@ -196,6 +196,8 @@ struct Cost {
     node_bytes: usize,
     /// The frame asked for another one (now or after a delay).
     repaint: Option<Duration>,
+    /// Copies of a whole document's text the frame made on the UI thread.
+    text_copies: u64,
 }
 
 fn source(lines: usize) -> String {
@@ -265,6 +267,7 @@ impl Ide {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             ..Default::default()
         };
+        let copies = rustpy_text::whole_text_copies_on_this_thread();
         let start = Instant::now();
         let (output, allocations, allocated, largest) = allocations(|| {
             self.ctx.run_ui(input, |ui| {
@@ -272,6 +275,7 @@ impl Ide {
             })
         });
         let time = start.elapsed();
+        let text_copies = rustpy_text::whole_text_copies_on_this_thread() - copies;
         let (nodes, node_bytes) = match &output.platform_output.accesskit_update {
             Some(update) if self.accesskit => (
                 update.nodes.len(),
@@ -296,6 +300,7 @@ impl Ide {
             nodes,
             node_bytes,
             repaint: (delay != Duration::MAX).then_some(delay),
+            text_copies,
         }
     }
 
@@ -325,6 +330,7 @@ impl Ide {
         median.allocations = costs[n / 2].allocations;
         costs.sort_by_key(|c| c.allocated);
         median.allocated = costs[n / 2].allocated;
+        median.text_copies = costs.iter().map(|c| c.text_copies).max().unwrap_or(0);
         median
     }
 }
@@ -367,8 +373,8 @@ fn editor_has_focus(ide: &Ide) -> bool {
 #[ignore = "prints a table; run with --ignored --nocapture"]
 fn frame_cost_table() {
     println!(
-        "{:<44} {:>9} {:>8} {:>10} {:>7} {:>10} {:>8}",
-        "frame", "time µs", "allocs", "alloc B", "nodes", "node B", "repaint"
+        "{:<44} {:>9} {:>8} {:>10} {:>7} {:>10} {:>8} {:>6}",
+        "frame", "time µs", "allocs", "alloc B", "nodes", "node B", "repaint", "copies"
     );
     let terminal = |accesskit| Setup {
         bottom: Some(BottomTool::Terminal),
@@ -393,7 +399,7 @@ fn frame_cost_table() {
         ];
         for (frame, cost) in rows {
             println!(
-                "{:<44} {:>9} {:>8} {:>10} {:>7} {:>10} {:>8}",
+                "{:<44} {:>9} {:>8} {:>10} {:>7} {:>10} {:>8} {:>6}",
                 format!("{name}: {frame}"),
                 cost.time.as_micros(),
                 cost.allocations,
@@ -402,6 +408,7 @@ fn frame_cost_table() {
                 cost.node_bytes,
                 cost.repaint
                     .map_or("-".to_owned(), |d| format!("{}ms", d.as_millis())),
+                cost.text_copies,
             );
         }
         if setup.accesskit {
@@ -506,12 +513,55 @@ fn idle_frames_of_a_long_file_cost_what_a_short_file_costs() {
         fewest(&long),
         fewest(&short)
     );
+    // The visual rows (a row per line) are reused while the lines, folds and
+    // wrapping stay: they were built every frame.
+    let least = |costs: &[Cost]| costs.iter().map(|c| c.allocated).min().unwrap();
+    assert!(
+        // Half the document's length leaves room for what differs between runs; rebuilding
+        // the rows cost more than its whole length.
+        least(&long) < least(&short) + len as u64 / 2,
+        "idle frame bytes: {} for 10,000 lines, {} for 40 lines",
+        least(&long),
+        least(&short)
+    );
     let nodes = |costs: &[Cost]| costs.iter().map(|c| c.nodes).max().unwrap();
     assert!(
         nodes(&long) < nodes(&short) + 60,
         "AccessKit nodes: {} for 10,000 lines, {} for 40 lines",
         nodes(&long),
         nodes(&short)
+    );
+}
+
+/// Typing in a long file makes no copy of its text on the UI thread (the
+/// background runs share one snapshot per version, built off it), and its
+/// frames allocate far less than the nine copies of the document they used
+/// to make: what remains in proportion to its length is the highlight spans
+/// moved through the edit.
+#[test]
+fn typing_in_a_long_file_copies_no_text_on_the_ui_thread() {
+    let typing = |setup: Setup| {
+        let mut ide = Ide::new(setup);
+        assert!(editor_has_focus(&ide));
+        let costs: Vec<Cost> = (0..8).map(|_| ide.frame(typed())).collect();
+        let state = &ide.app.tabs[ide.app.active.unwrap()].state;
+        assert!(state.doc.text().starts_with("xxxxxxxxdef function_0"));
+        (costs, usize::from(state.doc.len()))
+    };
+    let (short, _) = typing(Setup::small(false));
+    let (long, len) = typing(Setup::long_file(false));
+    let copies: Vec<u64> = long.iter().map(|c| c.text_copies).collect();
+    assert_eq!(
+        copies,
+        vec![0; long.len()],
+        "copies of the document per typing frame"
+    );
+    let least = |costs: &[Cost]| costs.iter().map(|c| c.allocated).min().unwrap();
+    assert!(
+        least(&long) < least(&short) + 10 * len as u64,
+        "typing frame bytes: {} for a document of {len} bytes, {} for 40 lines",
+        least(&long),
+        least(&short)
     );
 }
 

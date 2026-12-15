@@ -19,7 +19,7 @@ use rustpy_highlight::{HighlightTag, Span};
 use rustpy_syntax::Parse;
 use rustpy_text::{
     Affinity, Document, DocumentId, Edit, EditGroup, MarkerId, MarkerPosition, PointDeletion,
-    Selection,
+    Selection, TextSnapshot,
 };
 
 use super::syntax_support::{self, FoldKind, FoldRegion, StructureItem};
@@ -427,7 +427,7 @@ pub struct EditorState {
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
     /// The text `syntax` was parsed from: the next reparse diffs against it
     /// (rebuilding it from the tree walked the whole file per keystroke).
-    syntax_text: String,
+    syntax_text: Arc<str>,
     /// Built-in Python highlighting before overlays: (document, version, spans).
     python_base: Option<(DocumentId, u64, Vec<Span>)>,
     /// Rainbow (semantic) spans of a large file, computed off the UI thread.
@@ -537,7 +537,7 @@ impl EditorState {
             temporary_injection: None,
             injection_cache: None,
             syntax: None,
-            syntax_text: String::new(),
+            syntax_text: Arc::from(""),
             python_base: None,
             rainbow: BackgroundSpans::default(),
             injections: BackgroundSpans::default(),
@@ -961,11 +961,11 @@ impl EditorState {
                 return None;
             }
         }
-        let source = self.doc.text();
+        let source = self.doc.snapshot();
         let parse = self.syntax().clone();
         let caret = self.primary().head();
         super::language_injections::discover(
-            &source,
+            source.text(),
             &parse,
             self.temporary_injection.as_ref(),
             self,
@@ -1002,7 +1002,8 @@ impl EditorState {
             return self
                 .injections
                 .spans_for(doc, "Language injections", || {
-                    let (text, preferences, path) = (doc.text(), preferences.clone(), path.clone());
+                    let (text, preferences, path) =
+                        (doc.snapshot(), preferences.clone(), path.clone());
                     move || {
                         let (parse, source) = reparsed(base, text);
                         injected_spans(&source, &parse, None, &preferences, path.as_deref())
@@ -1011,9 +1012,9 @@ impl EditorState {
                 .0;
         }
         let parse = self.syntax().clone();
-        let source = self.doc.text();
+        let source = self.doc.snapshot();
         let spans = injected_spans(
-            &source,
+            source.text(),
             &parse,
             self.temporary_injection.as_ref(),
             &self.preferences,
@@ -1103,7 +1104,7 @@ impl EditorState {
                     if self.semantic_highlighting {
                         let doc = &self.doc;
                         let rainbow = self.rainbow.spans_for(doc, "Semantic highlighting", || {
-                            let text = doc.text();
+                            let text = doc.snapshot();
                             move || Self::rainbow_spans(&reparsed(base, text).0)
                         });
                         spans = apply_overlay(spans, rainbow.0);
@@ -1116,7 +1117,7 @@ impl EditorState {
                     let mut spans = match &self.python_base {
                         Some((d, v, spans)) if *d == document && *v == version => spans.clone(),
                         _ => {
-                            let spans = python_syntax_spans(&self.doc.text(), &parse);
+                            let spans = python_syntax_spans(self.doc.snapshot().text(), &parse);
                             self.python_base = Some((document, version, spans.clone()));
                             spans
                         }
@@ -1127,27 +1128,47 @@ impl EditorState {
                     spans
                 }
                 Language::GitIgnore => {
-                    rustpy_highlight::highlight_for("gitignore", &self.doc.text())
+                    rustpy_highlight::highlight_for("gitignore", self.doc.snapshot().text())
                 }
                 Language::DockerIgnore => {
-                    rustpy_highlight::highlight_for("dockerignore", &self.doc.text())
+                    rustpy_highlight::highlight_for("dockerignore", self.doc.snapshot().text())
                 }
-                Language::DotEnv => rustpy_highlight::highlight_for("dotenv", &self.doc.text()),
-                Language::Makefile => rustpy_highlight::highlight_for("makefile", &self.doc.text()),
-                Language::Regex => rustpy_highlight::highlight_for("regex", &self.doc.text()),
-                Language::Diff => rustpy_highlight::highlight_for("diff", &self.doc.text()),
-                Language::Csv => rustpy_highlight::highlight_for("csv", &self.doc.text()),
+                Language::DotEnv => {
+                    rustpy_highlight::highlight_for("dotenv", self.doc.snapshot().text())
+                }
+                Language::Makefile => {
+                    rustpy_highlight::highlight_for("makefile", self.doc.snapshot().text())
+                }
+                Language::Regex => {
+                    rustpy_highlight::highlight_for("regex", self.doc.snapshot().text())
+                }
+                Language::Diff => {
+                    rustpy_highlight::highlight_for("diff", self.doc.snapshot().text())
+                }
+                Language::Csv => rustpy_highlight::highlight_for("csv", self.doc.snapshot().text()),
                 Language::Properties => {
-                    rustpy_highlight::highlight_for("properties", &self.doc.text())
+                    rustpy_highlight::highlight_for("properties", self.doc.snapshot().text())
                 }
-                Language::Markdown => rustpy_highlight::highlight_for("markdown", &self.doc.text()),
-                Language::Json => rustpy_highlight::highlight_for("json", &self.doc.text()),
-                Language::Toml => rustpy_highlight::highlight_for("toml", &self.doc.text()),
-                Language::Yaml => rustpy_highlight::highlight_for("yaml", &self.doc.text()),
-                Language::Ini => rustpy_highlight::highlight_for("ini", &self.doc.text()),
-                Language::Shell => rustpy_highlight::highlight_for("shell", &self.doc.text()),
-                Language::Html => rustpy_highlight::highlight_for("html", &self.doc.text()),
-                Language::Css => rustpy_highlight::highlight_for("css", &self.doc.text()),
+                Language::Markdown => {
+                    rustpy_highlight::highlight_for("markdown", self.doc.snapshot().text())
+                }
+                Language::Json => {
+                    rustpy_highlight::highlight_for("json", self.doc.snapshot().text())
+                }
+                Language::Toml => {
+                    rustpy_highlight::highlight_for("toml", self.doc.snapshot().text())
+                }
+                Language::Yaml => {
+                    rustpy_highlight::highlight_for("yaml", self.doc.snapshot().text())
+                }
+                Language::Ini => rustpy_highlight::highlight_for("ini", self.doc.snapshot().text()),
+                Language::Shell => {
+                    rustpy_highlight::highlight_for("shell", self.doc.snapshot().text())
+                }
+                Language::Html => {
+                    rustpy_highlight::highlight_for("html", self.doc.snapshot().text())
+                }
+                Language::Css => rustpy_highlight::highlight_for("css", self.doc.snapshot().text()),
                 Language::JavaScript => rustpy_highlight::highlight_for(
                     if self
                         .path
@@ -1160,18 +1181,18 @@ impl EditorState {
                     } else {
                         "javascript"
                     },
-                    &self.doc.text(),
+                    self.doc.snapshot().text(),
                 ),
-                Language::Sql => rustpy_highlight::highlight_for("sql", &self.doc.text()),
-                Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
+                Language::Sql => rustpy_highlight::highlight_for("sql", self.doc.snapshot().text()),
+                Language::Rst => rustpy_highlight::highlight_for("rst", self.doc.snapshot().text()),
                 Language::Dockerfile => {
-                    rustpy_highlight::highlight_for("dockerfile", &self.doc.text())
+                    rustpy_highlight::highlight_for("dockerfile", self.doc.snapshot().text())
                 }
                 Language::Requirements => {
-                    rustpy_highlight::highlight_for("requirements", &self.doc.text())
+                    rustpy_highlight::highlight_for("requirements", self.doc.snapshot().text())
                 }
                 Language::Template => rustpy_highlight::template_engines::highlight(
-                    &self.doc.text(),
+                    self.doc.snapshot().text(),
                     self.path
                         .as_ref()
                         .and_then(|path| path.extension())
@@ -1181,8 +1202,8 @@ impl EditorState {
                     &self.framework_inputs.template_data_language,
                 ),
                 Language::Gherkin => {
-                    let text = self.doc.text();
-                    rustpy_gherkin::highlight(&text)
+                    let text = self.doc.snapshot();
+                    rustpy_gherkin::highlight(text.text())
                         .into_iter()
                         .filter_map(|(r, tag)| {
                             let tag = match tag {
@@ -1206,14 +1227,14 @@ impl EditorState {
                         .collect()
                 }
                 Language::Cython => {
-                    let text = self.doc.text();
-                    let spans = rustpy_highlight::highlight_python(&text);
-                    apply_overlay(spans, cython_keyword_spans(&text))
+                    let text = self.doc.snapshot();
+                    let spans = rustpy_highlight::highlight_python(text.text());
+                    apply_overlay(spans, cython_keyword_spans(text.text()))
                 }
                 _ => Vec::new(),
             };
             let spans = if self.rainbow_brackets && !self.is_large_file() {
-                with_rainbow_brackets(spans, &self.doc.text())
+                with_rainbow_brackets(spans, self.doc.snapshot().text())
             } else {
                 spans
             };
@@ -1270,10 +1291,10 @@ impl EditorState {
     /// unoptimised build). Until the run for this version is in, the newest
     /// result moved through the edits stands in, with the lines of the carets
     /// (where the typing is) lexed on their own to fill the gaps the edits left.
-    fn background_python_spans(&mut self, base: &(Parse, String)) -> Vec<Span> {
+    fn background_python_spans(&mut self, base: &(Parse, Arc<str>)) -> Vec<Span> {
         let doc = &self.doc;
         let (spans, current) = self.python_spans.spans_for(doc, "Highlighting", || {
-            let (text, base) = (doc.text(), base.clone());
+            let (text, base) = (doc.snapshot(), base.clone());
             move || {
                 let (parse, text) = reparsed(base, text);
                 python_syntax_spans(&text, &parse)
@@ -1505,13 +1526,13 @@ impl EditorState {
                     );
                 }
             }
-            let text = if self.language == Language::Python && !self.is_large_file() {
-                self.doc.text()
+            let text: Arc<str> = if self.language == Language::Python && !self.is_large_file() {
+                self.doc.snapshot().shared_text()
             } else {
-                String::new()
+                Arc::from("")
             };
             // Incremental: reuse the subtrees of the previous parse the edits cannot affect.
-            let old_text = std::mem::take(&mut self.syntax_text);
+            let old_text = std::mem::replace(&mut self.syntax_text, Arc::from(""));
             let parse = match self.syntax.take() {
                 Some((_, old, _)) => {
                     if old_text == text {
@@ -1528,7 +1549,7 @@ impl EditorState {
             } else if self.is_large_file() || !super::text_folding::supports(self.language) {
                 Vec::new()
             } else {
-                super::text_folding::fold_regions(self.language, &doc.text(), &|off| {
+                super::text_folding::fold_regions(self.language, doc.snapshot().text(), &|off| {
                     doc.line_of(off)
                 })
             };
@@ -1602,7 +1623,8 @@ impl EditorState {
         }
         if self.syntax_job.is_none() {
             let (_, old, _) = self.syntax.as_ref().unwrap();
-            let (old, old_text, text) = (old.clone(), self.syntax_text.clone(), self.doc.text());
+            let (old, old_text, text) =
+                (old.clone(), self.syntax_text.clone(), self.doc.snapshot());
             let handle = rustpy_core::TaskManager::global()
                 .task("Parsing")
                 .hidden()
@@ -1696,7 +1718,7 @@ impl EditorState {
 
     /// The tree [`Self::frame_syntax`] gives and the text it was parsed from,
     /// for a background run that reparses the current text from them.
-    pub(crate) fn reparse_base(&mut self) -> (Parse, String) {
+    pub(crate) fn reparse_base(&mut self) -> (Parse, Arc<str>) {
         self.refresh_frame_syntax();
         let (_, parse, _) = self.syntax.as_ref().unwrap();
         (parse.clone(), self.syntax_text.clone())
@@ -2822,11 +2844,14 @@ fn fill_gaps(base: Vec<Span>, extra: Vec<Span>) -> Vec<Span> {
 }
 
 /// A background reparse's result: the tree, its fold regions and the text.
-type ParsedText = (Parse, Vec<FoldRegion>, String);
+type ParsedText = (Parse, Vec<FoldRegion>, Arc<str>);
 
 /// `text` parsed incrementally from `base` (a tree and the text it is of).
-pub(crate) fn reparsed(base: (Parse, String), text: String) -> (Parse, String) {
+/// Runs off the UI thread: the snapshot's text is built here, once per
+/// version for all its consumers.
+pub(crate) fn reparsed(base: (Parse, Arc<str>), text: TextSnapshot) -> (Parse, Arc<str>) {
     let (old, old_text) = base;
+    let text = text.shared_text();
     if old_text == text {
         return (old, text);
     }
@@ -2835,8 +2860,9 @@ pub(crate) fn reparsed(base: (Parse, String), text: String) -> (Parse, String) {
 }
 
 /// [`reparsed`] with the fold regions of the new tree (off the UI thread).
-fn parse_with_folds(old: &Parse, old_text: &str, text: String) -> ParsedText {
-    let parse = if old_text == text {
+fn parse_with_folds(old: &Parse, old_text: &str, text: TextSnapshot) -> ParsedText {
+    let text = text.shared_text();
+    let parse = if *old_text == *text {
         old.clone()
     } else {
         rustpy_syntax::reparse::reparse_text(old, old_text, &text).0
@@ -2957,43 +2983,74 @@ impl BackgroundSpans {
 /// (typing within a string or a comment) grows or shrinks with them, and a
 /// span an edit overlaps or touches at an end is dropped (its token changed).
 fn map_spans_through_edits(spans: &[Span], steps: &[Vec<rustpy_text::Edit>]) -> Vec<Span> {
-    let change =
-        |edit: &rustpy_text::Edit| edit.text.len() as i64 - i64::from(u32::from(edit.range.len()));
-    let shift = |at: TextSize, by: i64| TextSize::new((i64::from(u32::from(at)) + by) as u32);
-    let mut out: Vec<Span> = spans.to_vec();
-    for step in steps {
-        let mut edits: Vec<&rustpy_text::Edit> = step.iter().collect();
-        edits.sort_by_key(|e| e.range.start());
-        let mut next = Vec::with_capacity(out.len());
-        let mut e = 0;
-        let mut delta: i64 = 0;
-        'spans: for span in out {
-            while e < edits.len() && edits[e].range.end() < span.range.start() {
-                delta += change(edits[e]);
-                e += 1;
+    let Some((first, rest)) = steps.split_first() else {
+        return spans.to_vec();
+    };
+    let mut mapper = StepMapper::new(first);
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    out.extend(spans.iter().filter_map(|span| mapper.map(*span)));
+    // Later steps drop spans or keep them: mapped in place.
+    for step in rest {
+        let mut mapper = StepMapper::new(step);
+        let mut kept = 0;
+        for i in 0..out.len() {
+            if let Some(span) = mapper.map(out[i]) {
+                out[kept] = span;
+                kept += 1;
             }
-            let mut inner = 0;
-            for edit in edits[e..]
-                .iter()
-                .take_while(|edit| edit.range.start() <= span.range.end())
-            {
-                if edit.range.start() > span.range.start() && edit.range.end() < span.range.end() {
-                    inner += change(edit);
-                } else {
-                    continue 'spans;
-                }
-            }
-            next.push(Span {
-                range: TextRange::new(
-                    shift(span.range.start(), delta),
-                    shift(span.range.end(), delta + inner),
-                ),
-                tag: span.tag,
-            });
         }
-        out = next;
+        out.truncate(kept);
     }
     out
+}
+
+/// One edit step of [`map_spans_through_edits`], applied to sorted spans in turn.
+struct StepMapper<'a> {
+    edits: Vec<&'a rustpy_text::Edit>,
+    next: usize,
+    delta: i64,
+}
+
+impl<'a> StepMapper<'a> {
+    fn new(step: &'a [rustpy_text::Edit]) -> Self {
+        let mut edits: Vec<&rustpy_text::Edit> = step.iter().collect();
+        edits.sort_by_key(|e| e.range.start());
+        Self {
+            edits,
+            next: 0,
+            delta: 0,
+        }
+    }
+
+    fn map(&mut self, span: Span) -> Option<Span> {
+        let change = |edit: &rustpy_text::Edit| {
+            edit.text.len() as i64 - i64::from(u32::from(edit.range.len()))
+        };
+        let shift = |at: TextSize, by: i64| TextSize::new((i64::from(u32::from(at)) + by) as u32);
+        let edits = &self.edits;
+        while self.next < edits.len() && edits[self.next].range.end() < span.range.start() {
+            self.delta += change(edits[self.next]);
+            self.next += 1;
+        }
+        let mut inner = 0;
+        for edit in edits[self.next..]
+            .iter()
+            .take_while(|edit| edit.range.start() <= span.range.end())
+        {
+            if edit.range.start() > span.range.start() && edit.range.end() < span.range.end() {
+                inner += change(edit);
+            } else {
+                return None;
+            }
+        }
+        Some(Span {
+            range: TextRange::new(
+                shift(span.range.start(), self.delta),
+                shift(span.range.end(), self.delta + inner),
+            ),
+            tag: span.tag,
+        })
+    }
 }
 
 /// Layers `overlay` (non-overlapping spans) over sorted, non-overlapping `base`
@@ -3213,6 +3270,69 @@ mod background_highlight_tests {
         assert_eq!(state.hidden_line_ranges(), vec![(line + 3, line + 4)]);
         assert_eq!(state.blocking_reparses, before);
         // An editing command still gets the exact tree of this version.
+        assert_eq!(state.syntax().syntax_node().text().len(), state.doc.len());
+    }
+
+    /// The per-keystroke consumers of a large file (the background reparse,
+    /// highlighting, rainbow and injected-language runs, the reparse base)
+    /// share one text per version, built off the UI thread: the UI thread
+    /// copies no text while typing, and the tree's text is the document's
+    /// snapshot itself. Each edit, undo and redo gives a new one.
+    #[test]
+    fn a_large_files_consumers_share_one_text_per_version_built_off_the_ui_thread() {
+        let source = large_module();
+        let mut state = EditorState::from_text(&source, Language::Python);
+        state.semantic_highlighting = true;
+        state.view_highlight_spans(0, 10);
+        wait_for_background(&mut state);
+        let wait_for_reparse = |state: &mut EditorState| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            while !state.refresh_frame_syntax() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the background reparse never finished"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        wait_for_reparse(&mut state);
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        for edit in ["x", "y", "undo", "redo"] {
+            let copies = rustpy_text::whole_text_copies_on_this_thread();
+            match edit {
+                "undo" => {
+                    state.undo();
+                }
+                "redo" => {
+                    state.redo();
+                }
+                typed => state.insert_text(typed, &EditOptions::default()),
+            }
+            // What a typing frame asks for: highlighting (with its runs), folds,
+            // breadcrumbs, the reparse base.
+            state.view_highlight_spans(0, 10);
+            state.frame_fold_regions();
+            state.breadcrumbs();
+            state.reparse_base();
+            assert_eq!(
+                rustpy_text::whole_text_copies_on_this_thread(),
+                copies,
+                "the UI thread copied the document after {edit:?}"
+            );
+            let snapshot = state.doc.snapshot();
+            assert_eq!(snapshot.version(), state.doc.version());
+            assert!(TextSnapshot::ptr_eq(&snapshot, &state.doc.snapshot()));
+            wait_for_background(&mut state);
+            wait_for_reparse(&mut state);
+            assert!(snapshot.is_materialized(), "the runs built the text");
+            let text = snapshot.shared_text();
+            assert_eq!(*text, *state.doc.text());
+            assert!(
+                Arc::ptr_eq(&state.syntax_text, &text),
+                "the tree of this version is of the snapshot's text"
+            );
+            assert!(Arc::ptr_eq(&state.reparse_base().1, &text));
+        }
         assert_eq!(state.syntax().syntax_node().text().len(), state.doc.len());
     }
 

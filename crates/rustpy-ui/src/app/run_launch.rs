@@ -835,7 +835,9 @@ impl IdeApp {
             .map(|p| p.root.clone())
             .unwrap_or_default();
         let large = usize::from(tab.state.doc.len()) >= super::analysis_jobs::BACKGROUND_SYNC_BYTES;
-        let text = tab.state.doc.text();
+        // Shared with the editor's other consumers of this version; a large
+        // file's text is built by the background run, not here.
+        let text = tab.state.doc.snapshot();
         let lines = if large {
             // A large file's targets are found off the UI thread (walking its
             // whole tree per keystroke cost a frame); the markers of the
@@ -887,7 +889,7 @@ impl IdeApp {
         } else {
             // The editor's syntax tree for this version: typing does not parse the file again.
             let parse = self.tabs[i].state.syntax().clone();
-            python_run_lines_in(&root, &path, &text, &parse)
+            python_run_lines_in(&root, &path, text.text(), &parse)
         };
         let open: Vec<egui::Id> = self.tabs.iter().map(|t| t.view.id).collect();
         let cache = &mut self.run_panel.launcher.gutter_cache;

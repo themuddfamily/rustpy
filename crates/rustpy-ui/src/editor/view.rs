@@ -81,6 +81,10 @@ pub struct EditorView {
     /// Soft-wrap cache: (doc version, wrap columns, visual rows per line).
     pub wrap_cache: Option<(u64, usize, Vec<u32>)>,
     wrap_hints: Vec<rustpy_semantic::features::InlayHint>,
+    /// The visual rows of the last frame and what they were built from:
+    /// reused while the lines, folds, wrapping and Code Vision headers stay
+    /// (typing within a line, moving the caret, scrolling).
+    row_layout: Option<std::sync::Arc<RowLayout>>,
     /// Drag-and-drop of the selection in progress: the dragged source range.
     dnd: Option<TextRange>,
     /// Where the dragged text would be dropped.
@@ -208,6 +212,7 @@ impl EditorView {
             review_comments: Vec::new(),
             wrap_cache: None,
             wrap_hints: Vec::new(),
+            row_layout: None,
             dnd: None,
             dnd_target: None,
             change_popup: None,
@@ -842,8 +847,6 @@ pub fn show(
             .ok()
             .map(|i| &doc_placements[i])
     };
-    let (mut rows, mut row_sub, mut line_to_row) =
-        build_rows(line_count, &hidden, rows_per_line.as_deref());
     let inheritor_lines: Vec<_> = if cfg.settings.preferences.code_vision_inheritors {
         cfg.gutter_markers
             .iter()
@@ -853,13 +856,19 @@ pub fn show(
     } else {
         Vec::new()
     };
-    let vision_rows = super::code_vision_view::reserve_rows_with_extra(
-        state,
-        cfg.code_vision,
-        &mut rows,
-        &mut row_sub,
-        &mut line_to_row,
-        &inheritor_lines,
+    let headers = super::code_vision_view::header_lines(state, cfg.code_vision, &inheritor_lines);
+    let layout = RowLayout::reuse_or_build(
+        &mut view.row_layout,
+        line_count,
+        &hidden,
+        rows_per_line.as_deref(),
+        headers,
+    );
+    let (rows, row_sub, line_to_row, vision_rows) = (
+        &layout.rows,
+        &layout.row_sub,
+        &layout.line_to_row,
+        &layout.vision_rows,
     );
     let row_count = rows.len().max(1);
     let wrap_px = if soft_wrap {
@@ -1092,7 +1101,7 @@ pub fn show(
         None
     };
     let restore_offset =
-        restoring.map(|line| session_scroll_row(line, &line_to_row, &rows) as f32 * line_h + 2.0);
+        restoring.map(|line| session_scroll_row(line, line_to_row, rows) as f32 * line_h + 2.0);
     if let Some(offset) = view.center_target.or(restore_offset) {
         // A previous caret-scroll animation otherwise overrides an explicit
         // offset in egui's begin pass (notably after replacing a placeholder).
@@ -1572,8 +1581,8 @@ pub fn show(
         // Headers span the whole visible layout. Register and paint each once,
         // independently of how many source glyph rows are visible below it.
             let lens_ends:Vec<_>=layouts.iter().map(|layout|{let end=layout.galley.pos_from_cursor(CCursor::new(layout.galley.job.text.chars().count()));(layout.line,layout.origin+end.min.to_vec2()+Vec2::new(16.0,0.0))}).collect();
-        events.extend(super::code_vision_view::paint(ui,state,cfg.code_vision,&vision_rows,text_origin,line_h,font_id.clone(),cfg.theme.text_dim,&lens_ends).into_iter().map(ViewEvent::CodeVisionFindUsages));
-        if cfg.settings.preferences.code_vision_inheritors {events.extend(super::preferences::paint_inheritors(ui,state,cfg.gutter_markers,&vision_rows,text_origin,line_h,&lens_ends,cfg.theme.text_dim).into_iter().map(ViewEvent::GutterIntent));}
+        events.extend(super::code_vision_view::paint(ui,state,cfg.code_vision,vision_rows,text_origin,line_h,font_id.clone(),cfg.theme.text_dim,&lens_ends).into_iter().map(ViewEvent::CodeVisionFindUsages));
+        if cfg.settings.preferences.code_vision_inheritors {events.extend(super::preferences::paint_inheritors(ui,state,cfg.gutter_markers,vision_rows,text_origin,line_h,&lens_ends,cfg.theme.text_dim).into_iter().map(ViewEvent::GutterIntent));}
         // ---- debugger values after the line end -----------------------------------
         if !cfg.inline_values.is_empty() {
             let dim = if cfg.theme.dark { Color32::from_rgb(0x8C, 0x9A, 0xA8) } else { Color32::from_rgb(0x6A, 0x73, 0x7D) };
@@ -2016,7 +2025,7 @@ pub fn show(
             Pos2::new(clip.right() - 4.0, clip.bottom()));
         let overview_y = |row: usize| overview.top()
             + row as f32 / row_count.max(1) as f32 * (overview.height() - 4.0).max(0.0) + 2.0;
-        let vcs_markers = inspection_widget::vcs_markers(&state.doc, cfg.line_changes, &rows);
+        let vcs_markers = inspection_widget::vcs_markers(&state.doc, cfg.line_changes, rows);
         let vcs_rect = |marker: &inspection_widget::VcsMarker| Rect::from_min_max(
             Pos2::new(clip.right() - 23.0, overview_y(marker.first_row)),
             Pos2::new(clip.right() - 20.0,
@@ -2028,7 +2037,7 @@ pub fn show(
             let mut painted = std::collections::HashSet::new();
             for d in &diagnostics {
                 let line = state.doc.line_of(d.range.start());
-                let row = session_scroll_row(line as u32, &line_to_row, &rows);
+                let row = session_scroll_row(line as u32, line_to_row, rows);
                 let y = overview_y(row);
                 let error = d.severity == rustpy_core::Severity::Error;
                 if !painted.insert((y.round() as i32, error)) {
@@ -2041,7 +2050,7 @@ pub fn show(
             let color = if cfg.theme.dark { Color32::from_rgb(0x5F, 0xA8, 0x6E) } else { Color32::from_rgb(0x4C, 0xA8, 0x4C) };
             let mut drawn_y = f32::NEG_INFINITY;
             for r in cfg.search_highlights {
-                let row = session_scroll_row(state.doc.line_of(r.start()) as u32, &line_to_row, &rows);
+                let row = session_scroll_row(state.doc.line_of(r.start()) as u32, line_to_row, rows);
                 let y = overview_y(row);
                 if (y - drawn_y).abs() < 2.0 { continue; }
                 drawn_y = y;
@@ -2066,7 +2075,7 @@ pub fn show(
                     let findings = diagnostics.iter().map(|diagnostic| (diagnostic.range.start(), diagnostic.message.as_str()))
                         .chain(cfg.search_highlights.iter().map(|range| (range.start(), "Search result")))
                         .map(|(offset, message)| {
-                            let row = session_scroll_row(state.doc.line_of(offset) as u32, &line_to_row, &rows);
+                            let row = session_scroll_row(state.doc.line_of(offset) as u32, line_to_row, rows);
                             let rect = Rect::from_min_size(Pos2::new(clip.right() - 16.0, overview_y(row)), Vec2::new(10.0, 3.0));
                             (rect.distance_to_pos(point), offset, message)
                         });
@@ -3297,6 +3306,63 @@ fn paint_doc_toggle(
             [Pos2::new(r.left() + 2.5, y), Pos2::new(right, y)],
             Stroke::new(1.0, lines),
         );
+    }
+}
+
+/// The editor's visual rows ([`build_rows`] with the Code Vision header rows
+/// reserved) and the inputs they were built from.
+pub(super) struct RowLayout {
+    line_count: usize,
+    hidden: Vec<(usize, usize)>,
+    rows_per_line: Option<Vec<u32>>,
+    headers: Option<super::code_vision_view::HeaderLines>,
+    rows: Vec<usize>,
+    row_sub: Vec<u32>,
+    line_to_row: Vec<Option<usize>>,
+    vision_rows: super::code_vision_view::HeaderRows,
+}
+
+impl RowLayout {
+    /// The cached layout when it was built from these inputs, else a new one
+    /// (cached in its place). Comparing the inputs allocates nothing.
+    fn reuse_or_build(
+        cache: &mut Option<std::sync::Arc<Self>>,
+        line_count: usize,
+        hidden: &[(usize, usize)],
+        rows_per_line: Option<&[u32]>,
+        headers: Option<super::code_vision_view::HeaderLines>,
+    ) -> std::sync::Arc<Self> {
+        if let Some(layout) = cache.as_ref().filter(|layout| {
+            layout.line_count == line_count
+                && layout.hidden == hidden
+                && layout.rows_per_line.as_deref() == rows_per_line
+                && layout.headers == headers
+        }) {
+            return layout.clone();
+        }
+        let (mut rows, mut row_sub, mut line_to_row) =
+            build_rows(line_count, hidden, rows_per_line);
+        let vision_rows = match &headers {
+            Some(headers) => super::code_vision_view::reserve_header_rows(
+                headers,
+                &mut rows,
+                &mut row_sub,
+                &mut line_to_row,
+            ),
+            None => Default::default(),
+        };
+        let layout = std::sync::Arc::new(Self {
+            line_count,
+            hidden: hidden.to_vec(),
+            rows_per_line: rows_per_line.map(<[u32]>::to_vec),
+            headers,
+            rows,
+            row_sub,
+            line_to_row,
+            vision_rows,
+        });
+        *cache = Some(layout.clone());
+        layout
     }
 }
 
