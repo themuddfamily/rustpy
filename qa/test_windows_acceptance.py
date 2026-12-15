@@ -121,6 +121,16 @@ class WindowsAcceptanceWrapperTests(unittest.TestCase):
         self.assertIn('if not defined CI pause', text)
         self.assertIn('exit /b %RESULT%', text)
 
+    def test_run_started_from_powershell_7_does_not_depend_on_its_module_path(self):
+        # Windows PowerShell started from PowerShell 7 inherits PSModulePath and then lacks
+        # Get-FileHash and the other script functions of its own utility module.
+        wrapper = WRAPPER.read_bytes().decode('ascii')
+        self.assertLess(wrapper.index('set "PSModulePath="'), wrapper.index('powershell.exe'))
+        script = SCRIPT.read_text(encoding='utf-8')
+        for command in ('Get-FileHash', 'New-TemporaryFile', 'New-Guid', 'Format-Hex'):
+            self.assertNotRegex(script, r'(?m)^[^#\n]*' + command)
+        self.assertIn('function Get-Sha256(', script)
+
 
 class WindowsAcceptanceWorkflowTests(unittest.TestCase):
     def setUp(self):

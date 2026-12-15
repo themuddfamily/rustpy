@@ -92,6 +92,17 @@ $script:NvdaProcess = $null
 $script:IdeProcess = $null
 $script:SeenDescendants = @{}
 
+# Get-FileHash is a script function of Windows PowerShell 5.1 and is missing when this
+# script is started from PowerShell 7, whose module path the child process inherits.
+function Get-Sha256([string]$Path) {
+    $Stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $Sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return ([System.BitConverter]::ToString($Sha.ComputeHash($Stream)) -replace '-', '').ToLowerInvariant() }
+        finally { $Sha.Dispose() }
+    } finally { $Stream.Dispose() }
+}
+
 function Say([string]$Line) { $Summary.Add($Line); Write-Host $Line }
 function Add-Check([string]$Part, [string]$Name, [string]$Status, [string]$Detail = '') {
     $Checks.Add([ordered]@{ part = $Part; name = $Name; status = $Status; detail = (Clean-Text $Detail) })
@@ -424,7 +435,7 @@ function Resolve-RustPy {
         foreach ($Line in Get-Content -LiteralPath $SumsPath) {
             if ($Line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$' -and $Matches[2].Trim() -eq $Zip.name) { $Expected = $Matches[1].ToLowerInvariant() }
         }
-        $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
+        $Actual = (Get-Sha256 $ZipPath)
         if (-not $Expected -or $Expected -ne $Actual) { throw "SHA-256 of $($Zip.name) is $Actual, SHA256SUMS says '$Expected'" }
         Say "SHA-256 verified against the release's SHA256SUMS."
         $Source.kind = 'release'; $Source.release = "$($Release.tag_name)"; $Source.asset = $Zip.name; $Source.sha256 = $Actual
@@ -442,14 +453,14 @@ function Resolve-RustPy {
         } else { $Candidate = $Exe.FullName }
     }
     if ($Candidate -match '\.zip$') {
-        if (-not $Source.kind) { $Source.kind = 'zip'; $Source.asset = (Split-Path -Leaf $Candidate); $Source.sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash.ToLowerInvariant() }
+        if (-not $Source.kind) { $Source.kind = 'zip'; $Source.asset = (Split-Path -Leaf $Candidate); $Source.sha256 = (Get-Sha256 $Candidate) }
         Say "Extracting $(Split-Path -Leaf $Candidate)..."
         [IO.Compression.ZipFile]::ExtractToDirectory($Candidate, $AppDir)
         $Exe = @(Get-ChildItem -LiteralPath $AppDir -Recurse -Filter 'rustpy.exe' -File | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
         if (-not $Exe) { throw "no rustpy.exe in $Candidate" }
         $Candidate = $Exe.FullName
     } elseif (-not $Source.kind) { $Source.kind = 'exe' }
-    $Source.exe_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Candidate).Hash.ToLowerInvariant()
+    $Source.exe_sha256 = (Get-Sha256 $Candidate)
     return @{ Exe = $Candidate; Source = $Source }
 }
 
@@ -701,7 +712,7 @@ function Prepare-Nvda {
         }
         if (-not $Done) { throw "could not download NVDA $NvdaVersion" }
     }
-    $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash.ToLowerInvariant()
+    $Hash = (Get-Sha256 $Installer)
     if ($Hash -ne $NvdaSha256) { throw "NVDA installer SHA-256 is $Hash, expected $NvdaSha256" }
     Say "NVDA $NvdaVersion installer SHA-256 verified."
     New-Item -ItemType Directory -Force -Path $NvdaConfig | Out-Null

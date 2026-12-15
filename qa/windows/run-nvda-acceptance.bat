@@ -5,6 +5,8 @@ rem It runs for about five minutes; do not use the keyboard or mouse meanwhile.
 rem At the end it prints the path of a zip file to send back.
 rem Options are passed on, for example:  run-nvda-acceptance.bat -SkipNvda
 setlocal
+rem Started from PowerShell 7, Windows PowerShell would inherit its module path and lose commands.
+set "PSModulePath="
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0run-nvda-acceptance.ps1" %*
 set "RESULT=%ERRORLEVEL%"
 echo.
