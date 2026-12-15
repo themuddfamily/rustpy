@@ -1508,11 +1508,18 @@ impl SearchEverywhere {
         self.focus = true;
     }
 
-    /// Line-scans the project's symbols (used while there is no project
-    /// index) unless that happened less than `max_age` seconds before `now`.
-    /// The scan reads every Python file of the project, so it runs on a
-    /// worker; the popup lists what it found once it is done.
-    pub fn rescan_symbols(&mut self, root: &Path, now: f64, max_age: f64) {
+    /// Line-scans the symbols of the project's `files` (listed on the worker;
+    /// used while there is no project index and none is being built) unless
+    /// that happened less than `max_age` seconds before `now`. The scan reads
+    /// every Python file of the project, so it runs on a worker; the popup
+    /// lists what it found once it is done.
+    pub fn rescan_symbols(
+        &mut self,
+        root: &Path,
+        files: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+        now: f64,
+        max_age: f64,
+    ) {
         if self.symbols_job.is_some() || now - self.symbols_scanned_at <= max_age {
             return;
         }
@@ -1522,7 +1529,7 @@ impl SearchEverywhere {
             TaskManager::global()
                 .task("Scanning project symbols")
                 .hidden()
-                .spawn(move |progress| Ok(scan_symbols_with_progress(&root, progress))),
+                .spawn(move |progress| Ok(scan_files_with_progress(&root, files(), progress))),
         );
     }
 
@@ -2187,17 +2194,28 @@ fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {
 /// A project symbol for Go to Symbol: `(name, signature detail, path, 0-based line)`.
 pub type Symbol = (String, String, PathBuf, usize);
 
-/// Collects class/function symbols from project Python files (for Go to Symbol).
+/// Collects class/function symbols from the Python files of a walk of `root`
+/// (tests and measurements; the IDE scans its file list, see
+/// [`SearchEverywhere::rescan_symbols`]).
 pub fn scan_symbols(root: &Path) -> Vec<Symbol> {
-    scan_symbols_with_progress(root, &ProgressReporter::new())
+    scan_files_with_progress(
+        root,
+        rustpy_search::project_files(root),
+        &ProgressReporter::new(),
+    )
 }
 
-/// [`scan_symbols`] as the project indexing task: reports the files done to
-/// `progress` and stops (with what it found so far) once it is cancelled.
-pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> Vec<Symbol> {
+/// The class/function symbols of the Python files among `files` (of the
+/// project at `root`): reports the files done to `progress` and stops (with
+/// what it found so far) once it is cancelled.
+pub fn scan_files_with_progress(
+    root: &Path,
+    files: Vec<PathBuf>,
+    progress: &ProgressReporter,
+) -> Vec<Symbol> {
     let mut out = Vec::new();
     progress.set_details("Scanning files…");
-    let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(root, &[], progress)
+    let files: Vec<PathBuf> = files
         .into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
         .collect();
@@ -2220,6 +2238,7 @@ pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> V
         if text.len() > 2 * 1024 * 1024 {
             continue;
         }
+        rustpy_index::probe::note_parse(path);
         out.extend(symbols_in_text(path, &text));
         if out.len() > 200_000 {
             break;
@@ -2329,6 +2348,11 @@ mod tests {
             .collect()
     }
 
+    fn files_of(root: &Path) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
+        let root = root.to_path_buf();
+        move || rustpy_search::project_files(&root)
+    }
+
     #[test]
     fn go_to_class_finds_classes_with_bases_with_and_without_the_project_index() {
         let s = Scratch::new("goto-class", &[("models.py", "class Base:\n    pass\n\n\nclass Order(Base):\n    def total(self):\n        pass\n\n\ndef order_total(order):\n    pass\n")]);
@@ -2352,7 +2376,7 @@ mod tests {
             generation: 2,
             ..Default::default()
         };
-        se.rescan_symbols(&s.0, 100.0, 5.0);
+        se.rescan_symbols(&s.0, files_of(&s.0), 100.0, 5.0);
         se.finish_symbol_scan();
         se.rebuild(&s.0, &keymap, &[]);
         assert_eq!(symbol_names(&se), vec!["Order"]);
@@ -2361,11 +2385,11 @@ mod tests {
         assert_eq!(symbol_names(&se), vec!["Order", "order_total"]);
         // Scanned at most every `max_age` seconds.
         std::fs::write(s.0.join("more.py"), "class OrderLine:\n    pass\n").unwrap();
-        se.rescan_symbols(&s.0, 102.0, 5.0);
+        se.rescan_symbols(&s.0, files_of(&s.0), 102.0, 5.0);
         se.finish_symbol_scan();
         se.rebuild(&s.0, &keymap, &[]);
         assert!(!symbol_names(&se).contains(&"OrderLine".to_string()));
-        se.rescan_symbols(&s.0, 106.0, 5.0);
+        se.rescan_symbols(&s.0, files_of(&s.0), 106.0, 5.0);
         se.finish_symbol_scan();
         se.rebuild(&s.0, &keymap, &[]);
         assert!(symbol_names(&se).contains(&"OrderLine".to_string()));

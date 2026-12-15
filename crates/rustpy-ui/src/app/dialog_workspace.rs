@@ -386,7 +386,9 @@ impl IdeApp {
         let root = self.project.as_ref().map(|project| project.root.clone());
         if let Some(root) = &root {
             if let Some(project) = &mut self.project {
-                project.analysis = Arc::new(Analysis::for_project(root));
+                let replaced =
+                    std::mem::replace(&mut project.analysis, Arc::new(Analysis::for_project(root)));
+                self.bg.retire_analysis(replaced);
                 project.tree.invalidate_all();
             }
             for tab in &mut self.tabs {

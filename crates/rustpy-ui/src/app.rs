@@ -329,6 +329,8 @@ mod remote_development;
 #[cfg(test)]
 mod source_inspection;
 mod startup_restore;
+#[cfg(test)]
+mod startup_work_tests;
 mod structural_ui;
 mod tab_policy;
 mod tab_policy_settings;
@@ -1588,7 +1590,6 @@ impl IdeApp {
                 self.active = Some(i);
             }
         }
-        self.start_indexing();
         let has_saved_layout = self
             .project
             .as_ref()
@@ -2157,7 +2158,8 @@ impl IdeApp {
             p.tree.show_python_stubs = true;
             p.tree.python_stub_roots = self.settings.python_stub_roots.clone();
             p.tree.invalidate_all();
-            p.analysis = analysis;
+            let replaced = std::mem::replace(&mut p.analysis, analysis);
+            self.bg.retire_analysis(replaced);
         }
         for index in 0..self.tabs.len() {
             self.refresh_file_permissions(index);
@@ -5557,10 +5559,20 @@ impl IdeApp {
                 tab,
                 EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
             ) {
-                // The project index lists the symbols; until it is built (or
-                // after it was deleted), a line scan of the project does.
-                if self.everywhere.index.project.is_none() {
-                    self.everywhere.rescan_symbols(&p.root, now, 5.0);
+                // The project index lists the symbols; after it was deleted, a
+                // line scan of the project's files does (while it is first
+                // built the popup says so rather than parse every file twice).
+                let index = &self.everywhere.index;
+                if index.project.is_none() && !index.project_pending {
+                    if let Some(files) = self.worker_files() {
+                        let root = p.root.clone();
+                        self.everywhere.rescan_symbols(
+                            &root,
+                            move || files.list().as_ref().clone(),
+                            now,
+                            5.0,
+                        );
+                    }
                 }
                 // Open editors' current text wins: unsaved functions are found too.
                 let root = p.root.clone();

@@ -696,6 +696,7 @@ fn process(
         }
     }
     // A parser bug must not take the IDE down: such a file gets no symbols.
+    crate::probe::note_parse(path);
     let symbols = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extract(&text))) {
         Ok(s) => s,
         Err(_) => {

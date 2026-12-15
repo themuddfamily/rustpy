@@ -21,30 +21,21 @@ impl IdeApp {
     }
 
     /// The project's files for the Search Everywhere providers, without those
-    /// the editor settings ignore. Listed on the providers' worker thread: the
-    /// cached list while it is current, else a walk of the disk there. Opening
-    /// the popup costs the same in a project of any size.
+    /// the editor settings ignore. Listed on the providers' worker thread from
+    /// the project's file list (see `WorkerFiles`). Opening the popup costs the
+    /// same in a project of any size.
     fn provider_files(&self) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
-        let scope = self.project_scope();
-        let cached = scope
-            .as_ref()
-            .filter(|scope| self.cached_list_is_current(scope))
-            .and_then(|_| self.project_index.files.files());
+        let files = self.worker_files();
         let ignored = self.settings.editor.preferences.ignored_patterns.clone();
         move || {
-            let kept = |path: &PathBuf| {
+            let kept = |path: &&PathBuf| {
                 !path.components().any(|part| {
                     rustpy_settings::editor_pages::matches(&ignored, Path::new(part.as_os_str()))
                 })
             };
-            match (cached, scope) {
-                (Some(files), _) => files.iter().filter(|path| kept(path)).cloned().collect(),
-                (None, Some(scope)) => rustpy_project::files::project_files_in(&scope)
-                    .into_iter()
-                    .filter(kept)
-                    .collect(),
-                (None, None) => Vec::new(),
-            }
+            files
+                .map(|files| files.list().iter().filter(kept).cloned().collect())
+                .unwrap_or_default()
         }
     }
     pub(super) fn handle_search_destination(

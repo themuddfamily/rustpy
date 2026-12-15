@@ -10,6 +10,7 @@
 //! for unresolved references ([`IndexSnapshot::import_modules`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,7 +22,8 @@ use rustpy_index::{
     Progress, RefreshStats, RootKind, RootSpec, SearchOptions, SourceFile, StoredIndex, SymbolHit,
     SymbolIndex, SymbolKind,
 };
-use rustpy_project::Interpreter;
+use rustpy_project::{Interpreter, ProjectScope};
+use rustpy_search::FileIndex;
 use rustpy_semantic::completion2::ImportableName;
 use rustpy_semantic::features::CompletionKind;
 
@@ -558,6 +560,12 @@ pub struct SymbolIndexes {
     /// Folders marked *Excluded* in the Project view (sorted): not indexed.
     project_excluded: Vec<PathBuf>,
     project_excluded_changed: bool,
+    /// The project's file list and its scope: project index refreshes take
+    /// their files from it instead of walking the project (see
+    /// [`Self::set_project_files`]).
+    project_files: Option<(FileIndex, ProjectScope)>,
+    /// The file list generation the last project refresh took its files from.
+    listed_generation: Arc<AtomicU64>,
     /// Loaded shared bundles, shared with jobs.
     bundles: Arc<Mutex<BundleCache>>,
     /// Held by a job while it puts a refreshed index in place (after checking
@@ -601,6 +609,8 @@ impl SymbolIndexes {
             project: Slot::default(),
             project_excluded: Vec::new(),
             project_excluded_changed: false,
+            project_files: None,
+            listed_generation: Arc::new(AtomicU64::new(0)),
             bundles: Arc::new(Mutex::new(BundleCache::default())),
             save_lock: Arc::new(Mutex::new(())),
             generation: 0,
@@ -768,6 +778,31 @@ impl SymbolIndexes {
         self.project_excluded_changed = true;
     }
 
+    /// Takes the project's files from `files`, the list of `scope` (call it
+    /// every frame, before [`Self::sync`]; cheap when nothing changed): project
+    /// refreshes wait for a build of the list in progress instead of walking
+    /// the project themselves, and a new list (files created or deleted,
+    /// folders excluded) refreshes the index. Without it, or while the list is
+    /// of another project, a refresh walks the project.
+    pub fn set_project_files(&mut self, files: &FileIndex, scope: Option<ProjectScope>) {
+        let Some(scope) = scope else {
+            self.project_files = None;
+            return;
+        };
+        if let Some((_, old)) = &self.project_files {
+            if *old == scope {
+                return;
+            }
+            self.project_excluded_changed |= old.root == scope.root;
+        }
+        self.project_files = Some((files.clone(), scope));
+    }
+
+    /// The file list generation the last project refresh listed its files from.
+    pub fn listed_generation(&self) -> u64 {
+        self.listed_generation.load(Ordering::SeqCst)
+    }
+
     /// Files changed in the project (the file watcher saw them): the project
     /// index is refreshed once the changes stop for a moment.
     pub fn files_changed(&mut self) {
@@ -781,6 +816,16 @@ impl SymbolIndexes {
     pub fn maintain(&mut self) {
         if std::mem::take(&mut self.project_excluded_changed) {
             self.refresh_project(Duration::ZERO);
+        }
+        // A new file list (files created or deleted): refreshed once the
+        // running refresh, which may still take it, is done.
+        if let Some((files, _)) = &self.project_files {
+            if self.project.job.is_none()
+                && !files.is_building()
+                && files.generation() > self.listed_generation()
+            {
+                self.refresh_project(Duration::ZERO);
+            }
         }
         if self
             .project_changed_at
@@ -989,6 +1034,8 @@ impl SymbolIndexes {
             .unwrap_or_else(|| root.display().to_string());
         let list_root = root.clone();
         let excluded = self.project_excluded.clone();
+        let source = self.project_files.clone();
+        let listed = self.listed_generation.clone();
         let spec = JobSpec {
             name: format!("project {name}"),
             path: self.store.project_path(&root),
@@ -1002,7 +1049,12 @@ impl SymbolIndexes {
                 path: root,
                 kind: RootKind::Project,
             }],
-            list: Box::new(move |_: &Progress| project_sources(&list_root, &excluded)),
+            list: Box::new(move |progress: &Progress| match source {
+                Some((files, scope)) => {
+                    listed_sources(&files, &scope, &list_root, &excluded, &listed, progress)
+                }
+                None => project_sources(&list_root, &excluded),
+            }),
             shared: Box::new(Vec::new),
             derive: true,
             save_lock: self.save_lock.clone(),
@@ -1367,8 +1419,39 @@ fn spawn_job(spec: JobSpec, rebuild: bool, old: Option<Arc<SymbolIndex>>) -> Job
 /// (`.gitignore`d files, virtual environments, build output and folders
 /// marked *Excluded* left out).
 fn project_sources(root: &Path, excluded: &[PathBuf]) -> Vec<SourceFile> {
-    let mut files: Vec<PathBuf> = rustpy_search::project_files_excluding(root, excluded)
-        .into_iter()
+    python_sources(rustpy_search::project_files_excluding(root, excluded).into_iter())
+}
+
+/// The project's Python files from the project's file list `files` (of
+/// `scope`): a build in progress is waited for (until `progress` is
+/// cancelled); without a list of this project, a walk. The list generation
+/// taken is stored in `listed`.
+fn listed_sources(
+    files: &FileIndex,
+    scope: &ProjectScope,
+    root: &Path,
+    excluded: &[PathBuf],
+    listed: &AtomicU64,
+    progress: &Progress,
+) -> Vec<SourceFile> {
+    while files.is_building() {
+        if progress.is_cancelled() {
+            return Vec::new();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Read before the list: a list stored meanwhile is refreshed again.
+    let generation = files.generation();
+    listed.fetch_max(generation, Ordering::SeqCst);
+    match files.files_for(scope) {
+        Some(paths) => python_sources(paths.iter().filter(|p| p.starts_with(root)).cloned()),
+        None => project_sources(root, excluded),
+    }
+}
+
+/// The Python sources among `paths`, sorted.
+fn python_sources(paths: impl Iterator<Item = PathBuf>) -> Vec<SourceFile> {
+    let mut files: Vec<PathBuf> = paths
         .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")))
         .collect();
     // A stable order keeps results (and the index file) the same between refreshes.

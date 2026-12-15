@@ -83,11 +83,14 @@ impl Drop for ImportCompletionJob {
 // checks cancellation before touching the filesystem.
 static IMPORT_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Builds the project fallback on a worker. Unsaved text replaces disk text;
-/// excluded folders and attached content roots follow the project scope.
+/// Builds the project fallback on a worker from the project's `files` (of
+/// `scope`, from the file list: no walk per request). Unsaved text replaces
+/// disk text; excluded folders and attached content roots follow the project
+/// scope.
 fn project_import_inputs(
     analysis: &Analysis,
     scope: Option<&rustpy_search::ProjectScope>,
+    files: &[PathBuf],
     buffers: Vec<(PathBuf, u64, String)>,
 ) -> (Analysis, Vec<PathBuf>) {
     let resolver = rustpy_semantic::module::ModuleResolver::new(
@@ -100,9 +103,11 @@ fn project_import_inputs(
     .with_excluded(analysis.resolver.excluded_paths().iter().cloned());
     let snapshot = Analysis::new(resolver);
     snapshot.set_runtime_types((*analysis.runtime_types()).clone());
-    let mut files = scope
-        .map(rustpy_search::project_files_in)
-        .unwrap_or_default();
+    let mut files = if scope.is_some() {
+        files.to_vec()
+    } else {
+        Vec::new()
+    };
     for (path, _, text) in buffers {
         if scope.is_none_or(|s| !s.contains(&path)) {
             continue;
@@ -147,7 +152,8 @@ impl IdeApp {
         classes_only: bool,
         automatic: bool,
     ) {
-        let scope = with_project.then(|| self.project_scope()).flatten();
+        let listed = with_project.then(|| self.worker_files()).flatten();
+        let scope = listed.as_ref().map(|files| files.scope().clone());
         let snapshot = self.everywhere.index.clone();
         let start = usize::from(self.completion.prefix_start);
         let prefix = file.text[start..usize::from(caret)].to_string();
@@ -200,7 +206,9 @@ impl IdeApp {
                 if automatic && names.len() >= 200 {
                     return;
                 }
-                let (analysis, files) = project_import_inputs(&analysis, scope.as_ref(), buffers);
+                let project_files = listed.map(|files| files.list()).unwrap_or_default();
+                let (analysis, files) =
+                    project_import_inputs(&analysis, scope.as_ref(), &project_files, buffers);
                 if worker_cancelled.load(std::sync::atomic::Ordering::Relaxed)
                     || (automatic && files.len() > 4096)
                 {
@@ -328,6 +336,10 @@ impl IdeApp {
             self.symbol_indexes
                 .set_project_excluded(p.tree.excluded.iter());
         }
+        // The project index lists its files from the project's file list.
+        let scope = self.project_scope();
+        self.symbol_indexes
+            .set_project_files(&self.project_index.files, scope);
         self.symbol_indexes.sync(
             self.project.as_ref().map(|p| p.root.as_path()),
             self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
@@ -1184,7 +1196,8 @@ mod tests {
                 "class FancySecret:\n    pass\n".into(),
             ),
         ];
-        let (snapshot, files) = project_import_inputs(&db, Some(&scope), buffers);
+        let listed = rustpy_search::project_files_in(&scope);
+        let (snapshot, files) = project_import_inputs(&db, Some(&scope), &listed, buffers);
         assert!(files.contains(&changed));
         let id = snapshot.set_file_text(&path, &file.text);
         let file = snapshot.file(id).unwrap();
@@ -1223,6 +1236,7 @@ mod tests {
         let (snapshot, files) = project_import_inputs(
             &db,
             None,
+            &listed,
             vec![(changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into())],
         );
         assert!(

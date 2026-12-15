@@ -66,6 +66,42 @@ pub fn walk_count() -> usize {
     WALKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Walk roots being probed, with the threads that walked each (see [`probe_walks`]).
+type WalkProbes = Vec<(PathBuf, Vec<std::thread::ThreadId>)>;
+static WALK_PROBES: std::sync::Mutex<WalkProbes> = std::sync::Mutex::new(Vec::new());
+static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts recording the walks of `root` (tests: [`walk_count`] counts every
+/// walk of the process, while tests running beside each other walk their own
+/// projects). Each walk whose first root is `root` is recorded with its thread.
+pub fn probe_walks(root: &Path) {
+    let mut probes = WALK_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    probes.retain(|(probed, _)| probed != root);
+    probes.push((root.to_path_buf(), Vec::new()));
+    PROBING.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The threads that walked `root` since [`probe_walks`], one entry per walk.
+pub fn probed_walks(root: &Path) -> Vec<std::thread::ThreadId> {
+    WALK_PROBES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(probed, _)| probed == root)
+        .map(|(_, threads)| threads.clone())
+        .unwrap_or_default()
+}
+
+fn note_walk(root: &Path) {
+    if !PROBING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut probes = WALK_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, threads)) = probes.iter_mut().find(|(probed, _)| probed == root) {
+        threads.push(std::thread::current().id());
+    }
+}
+
 /// Whether a file-system change at `path` can never change the files listed
 /// for a walk of `root`: it lies below `root` in a folder (or is a file) the
 /// walk always skips, such as `.rustpy`, `.git`, `__pycache__` or another hidden
@@ -91,6 +127,7 @@ pub fn project_files_in_with_cancel(scope: &ProjectScope, stop: &dyn Fn() -> boo
         return Vec::new();
     };
     WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    note_walk(first);
     let started = std::time::Instant::now();
     let mut builder = ignore::WalkBuilder::new(first);
     for r in rest {

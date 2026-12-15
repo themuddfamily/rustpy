@@ -284,19 +284,23 @@ impl IdeApp {
         }
     }
 
-    /// The scope's files for a worker thread: the cached list while it is
-    /// current, else a walk on that thread.
-    fn files_for_worker(&self) -> Option<impl FnOnce() -> Vec<PathBuf> + Send + 'static> {
+    /// The project's files for a worker thread (see [`WorkerFiles`]); None
+    /// without a project.
+    pub(super) fn worker_files(&self) -> Option<WorkerFiles> {
         let scope = self.project_scope()?;
-        let cached = if self.cached_list_is_current(&scope) {
-            self.project_index.files.files()
-        } else {
-            None
-        };
-        Some(move || {
-            cached
-                .map(|f| f.as_ref().clone())
-                .unwrap_or_else(|| rustpy_project::files::project_files_in(&scope))
+        let files = &self.project_index.files;
+        let cached = self
+            .cached_list_is_current(&scope)
+            .then(|| files.files())
+            .flatten();
+        // A build already running for this project (it just opened, files
+        // came or went) lists what a walk would: it is waited for instead.
+        let trusted = self.watcher_covers_project() && !self.project_index.structure_changed;
+        let building = (cached.is_none() && trusted && files.is_building()).then(|| files.clone());
+        Some(WorkerFiles {
+            scope,
+            cached,
+            building,
         })
     }
 
@@ -326,7 +330,7 @@ impl IdeApp {
         if self.project_index.todos_rx.is_some() || now - self.todo_refreshed <= 15.0 {
             return;
         }
-        let files = self.files_for_worker();
+        let files = self.worker_files();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let settings = self.settings.todo.clone();
         let scope = self.project_scope();
@@ -363,7 +367,9 @@ impl IdeApp {
             })
             .collect();
         std::thread::spawn(move || {
-            let mut paths = files.map(|files| files()).unwrap_or_default();
+            let mut paths = files
+                .map(|files| files.list().as_ref().clone())
+                .unwrap_or_default();
             paths.extend(overrides.keys().cloned());
             if let Some(scope) = &scope {
                 for path in overrides.keys() {
@@ -476,6 +482,44 @@ impl IdeApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
+    }
+}
+
+/// The project's files as a worker thread gets them: the cached list while it
+/// is current; while a build of the list is running, its result (waited for on
+/// the worker); else a walk of the disk on the worker. Never a walk on the UI
+/// thread, and no walk while the file list is about to answer.
+pub(super) struct WorkerFiles {
+    scope: ProjectScope,
+    cached: Option<Arc<Vec<PathBuf>>>,
+    building: Option<FileIndex>,
+}
+
+impl WorkerFiles {
+    /// A build of the list is waited for this long at most before walking.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+    pub(super) fn scope(&self) -> &ProjectScope {
+        &self.scope
+    }
+
+    /// The files (on the worker thread).
+    pub(super) fn list(self) -> Arc<Vec<PathBuf>> {
+        if let Some(files) = self.cached {
+            return files;
+        }
+        if let Some(index) = self.building {
+            let deadline = std::time::Instant::now() + Self::WAIT;
+            while index.is_building() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if !index.is_building() && index.scope().as_ref() == Some(&self.scope) {
+                if let Some(files) = index.files() {
+                    return files;
+                }
+            }
+        }
+        Arc::new(rustpy_project::files::project_files_in(&self.scope))
     }
 }
 
