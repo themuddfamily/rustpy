@@ -184,8 +184,8 @@ function Get-RustPyTimings([string]$Text) {
         if ($F.Success) {
             $Frame = [ordered]@{ at = $At; ms = [int]$F.Groups[1].Value; action = $F.Groups[2].Value; ended = $true }
             # The watchdog warns while the frame still runs; the frame's own warning follows when it
-            # ends. Both describe one freeze.
-            if ($Busy -and ($At - $Busy.at).TotalSeconds -gt ($Frame.ms / 1000.0 + 2)) { $Freezes.Add($Busy) }
+            # ends. Both describe one freeze, unless the frame was shorter than what the watchdog saw.
+            if ($Busy -and ($Frame.ms -lt $Busy.ms -or ($At - $Busy.at).TotalSeconds -gt ($Frame.ms / 1000.0 + 2))) { $Freezes.Add($Busy) }
             $Busy = $null
             $Freezes.Add($Frame)
             continue

@@ -146,6 +146,8 @@ RUSTPY_LOG = """\
 [2026-01-10T10:00:22Z DEBUG rustpy_ui::freeze] frames with input: n=14 p50=3 ms p95=12 ms max=1903 ms
 [2026-01-10T10:00:22Z WARN  rustpy_ui::freeze] UI freeze: a frame took 1903 ms (last action: typing)
 [2026-01-10T10:00:32Z DEBUG rustpy_ui::freeze] frames with input: n=5 p50=1 ms p95=2 ms max=2 ms
+[2026-01-10T10:00:44Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1244 ms (last action: typing). Background tasks: [].
+[2026-01-10T10:00:46Z WARN  rustpy_ui::freeze] UI freeze: a frame took 1071 ms (last action: typing)
 [2026-01-10T10:00:50Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1001 ms (last action: Find Action). Background tasks: [].
 """
 
@@ -277,16 +279,16 @@ class WindowsAcceptanceTimingTests(unittest.TestCase):
     def test_freezes_are_merged_and_mapped_to_the_step_that_ran(self):
         freezes = self.out['part_b']['freezes']
         # The watchdog's "busy" warning and the frame's own warning are one freeze.
-        self.assertEqual([f['ms'] for f in freezes], [1903, 1001])
+        # A frame shorter than what the watchdog saw is another freeze.
+        self.assertEqual([(f['ms'], f['ended']) for f in freezes], [(1903, True), (1244, False), (1071, True), (1001, False)])
         self.assertEqual(freezes[0]['step'], 'Settings: filter pages for Accessibility')
         self.assertEqual(freezes[0]['action'], 'typing')
         self.assertTrue(freezes[0]['ended'])
         self.assertIn('1903 ms during Settings: filter pages for Accessibility, last action: typing', freezes[0]['text'])
         # Still busy when last seen, after the last stop.
-        self.assertFalse(freezes[1]['ended'])
-        self.assertEqual(freezes[1]['step'], 'between script steps')
+        self.assertEqual(freezes[3]['step'], 'between script steps')
         part_a = self.out['part_a']
-        self.assertEqual([f['step'] for f in part_a['freezes']], ["tour step 'settings'", 'after the tour (exit)'])
+        self.assertEqual([f['step'] for f in part_a['freezes']], ["tour step 'settings'"] + ['after the tour (exit)'] * 3)
         self.assertEqual(part_a['first_frame_ms'], 1500)
         self.assertEqual(part_a['window_ms'], 1800)
 

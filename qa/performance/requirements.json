@@ -14,7 +14,8 @@
   "native_stages": [
     "native10k --renderer software --profile both --seconds 90",
     "memory100k --renderer software --profile both --seconds 110",
-    "largefile --renderer software --profile both --seconds 90"
+    "largefile --renderer software --profile both --seconds 90",
+    "dialogs --renderer software --profile release --seconds 90"
   ],
   "roadmap_target_profile": "release",
   "targets": {
@@ -93,6 +94,14 @@
     "gpu_and_fallback": {
       "consumer": "actual current GL_VENDOR/GL_RENDERER/GL_VERSION, native screenshot",
       "require": "one hardware adapter run and one llvmpipe/softpipe/software renderer run; requested environment is not adapter evidence"
+    },
+    "dialog_responsiveness": {
+      "driver": "dialogs",
+      "steps": ["settings-open", "settings-search", "search-everywhere", "search-everywhere-typing", "go-to-file", "find-action", "menu-open"],
+      "consumer": "frame rows (written, not count-only) between the input script's marks, plus RustPy's own `UI freeze` log warnings mapped to the step during which they began",
+      "worst_frame_ms_exclusive": 1000,
+      "freeze_warnings_allowed": 0,
+      "reported": "per step: frames, input frames, worst frame and worst input frame (typing_frame rows cover the editor only); the freezes with duration and last action"
     },
     "freeze_detector": {
       "consumer": "existing watchdog/report UI; native frame JSONL includes submillisecond durations",
