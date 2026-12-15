@@ -114,6 +114,7 @@ impl IdeApp {
 
     /// Local History › Show History for a file or (with deleted files) a folder.
     pub(super) fn open_path_history(&mut self, path: &Path) {
+        self.flush_local_history();
         let root = self.history_root();
         let base = history_store::base_dir();
         if path.is_dir() {

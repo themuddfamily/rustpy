@@ -48,8 +48,19 @@ impl ContentClock {
             .paths
             .iter()
             .any(|path| path.components().any(|part| part.as_os_str() == ".git"));
+        // Saving the workspace (`.rustpy`), Git's own files and bytecode caches
+        // change no source the producers read: they start no recomputation.
+        let roots = self
+            .scope
+            .as_ref()
+            .map(|scope| scope.walk_roots())
+            .unwrap_or_default();
         let source = event.need_rescan()
             || event.paths.iter().any(|path| {
+                !roots
+                    .iter()
+                    .any(|root| rustpy_project::files::never_listed(root, path))
+            }) && event.paths.iter().any(|path| {
                 matches!(
                     path.extension().and_then(|extension| extension.to_str()),
                     Some("py" | "pyi")
@@ -561,6 +572,47 @@ impl IdeApp {
 mod tests {
     use super::*;
     use rustpy_core::{TextRange, TextSize};
+    #[test]
+    fn workspace_saves_and_bytecode_do_not_advance_the_content_clock() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        let root = PathBuf::from("/p");
+        let mut clock = ContentClock::default();
+        clock.observe(Some(ProjectScope::new(&root)), Vec::new());
+        let (generation, repository) = (clock.generation, clock.repository);
+        let event = |kind, path: &str| notify::Event::new(kind).add_path(root.join(path));
+        // The workspace is written through a temporary file every autosave.
+        clock.event(&event(
+            notify::EventKind::Create(CreateKind::File),
+            ".rustpy/.workspace.1.tmp",
+        ));
+        clock.event(
+            &notify::Event::new(notify::EventKind::Modify(ModifyKind::Name(
+                RenameMode::Both,
+            )))
+            .add_path(root.join(".rustpy/.workspace.1.tmp"))
+            .add_path(root.join(".rustpy/workspace.json")),
+        );
+        clock.event(&event(
+            notify::EventKind::Create(CreateKind::File),
+            "pkg/__pycache__/m.cpython-314.pyc",
+        ));
+        assert_eq!(
+            (clock.generation, repository),
+            (generation, clock.repository)
+        );
+        // Git's files still change the repository identity, sources the content.
+        clock.event(&event(
+            notify::EventKind::Create(CreateKind::File),
+            ".git/index.lock",
+        ));
+        assert_eq!(clock.generation, generation);
+        assert!(clock.repository > repository);
+        clock.event(&event(
+            notify::EventKind::Create(CreateKind::File),
+            "new.py",
+        ));
+        assert!(clock.generation > generation);
+    }
     fn fixture() -> (tempfile::TempDir, IdeApp, Runtime, egui::Context) {
         let directory = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(directory.path()).unwrap();

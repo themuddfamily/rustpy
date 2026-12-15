@@ -36,6 +36,102 @@ struct Key {
 }
 type Cache = HashMap<Key, (Instant, Catalog)>;
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+
+/// What `importlib.metadata` reported for an interpreter run in a project:
+/// installed distributions, whether the interpreter works, marker values.
+type Packages = (
+    Option<Vec<(String, String)>>,
+    Option<bool>,
+    Vec<(String, String)>,
+);
+/// Kept until [`invalidate`] (packages installed or removed, a library folder
+/// changed, the interpreter's caches invalidated): listing the distributions
+/// starts the interpreter, which takes a second on some systems.
+static PACKAGES_CACHE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), Packages>>> = OnceLock::new();
+
+/// Modification stamps of the files `pytest --fixtures` reads for a test file.
+type Stamps = Vec<(PathBuf, Option<(std::time::SystemTime, u64)>)>;
+/// `pytest --fixtures` output per test file, kept while the test file, the
+/// `conftest.py` files above it and the pytest configuration are unchanged.
+/// `None`: pytest could not list them (not installed, a collection error).
+type FixtureCache = HashMap<(PathBuf, PathBuf, PathBuf), (Stamps, Option<Vec<String>>)>;
+static FIXTURES_CACHE: OnceLock<Mutex<FixtureCache>> = OnceLock::new();
+
+/// Interpreter processes started by [`capture`] (tests assert that repeated
+/// analyses of unchanged sources start none).
+static PROCESSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many interpreter processes the catalogue has started in this process.
+pub fn process_count() -> usize {
+    PROCESSES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn run_tool(
+    command: &mut std::process::Command,
+    cancel: &CancellationToken,
+) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    PROCESSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let started = Instant::now();
+    let result = crate::native_skeleton::supervise_tool(
+        command,
+        cancel,
+        Duration::from_secs(5),
+        2 * 1024 * 1024,
+    );
+    log::debug!(
+        "framework metadata: {:?} took {} ms",
+        command
+            .get_args()
+            .find(|arg| *arg != "-I" && *arg != "-c")
+            .map(|arg| arg.to_string_lossy().chars().take(24).collect::<String>())
+            .unwrap_or_default(),
+        started.elapsed().as_millis()
+    );
+    result
+}
+
+fn stamp(path: &Path) -> (PathBuf, Option<(std::time::SystemTime, u64)>) {
+    let meta = std::fs::metadata(path).ok();
+    (
+        path.to_path_buf(),
+        meta.and_then(|meta| Some((meta.modified().ok()?, meta.len()))),
+    )
+}
+
+/// The test file, the pytest configuration files of the project and every
+/// `conftest.py` from the test file's folder up to the project root.
+fn fixture_stamps(root: &Path, file: &Path) -> Stamps {
+    let mut stamps = vec![stamp(file)];
+    for name in ["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"] {
+        stamps.push(stamp(&root.join(name)));
+    }
+    let mut dir = file.parent();
+    while let Some(current) = dir {
+        stamps.push(stamp(&current.join("conftest.py")));
+        if current == root || !current.starts_with(root) {
+            break;
+        }
+        dir = current.parent();
+    }
+    stamps
+}
+
+/// Whether `file` may import FastAPI, Flask or SQLAlchemy: the web check
+/// imports the module only then, so other files need no interpreter run.
+fn mentions_web_framework(file: &Path) -> bool {
+    use std::io::Read;
+    let Ok(handle) = std::fs::File::open(file) else {
+        return false;
+    };
+    let mut source = Vec::new();
+    if handle.take(262_145).read_to_end(&mut source).is_err() {
+        return false;
+    }
+    let source = String::from_utf8_lossy(&source);
+    ["fastapi", "flask", "sqlalchemy"]
+        .iter()
+        .any(|name| source.contains(name))
+}
 /// A cache miss can execute selected interpreter/project imports, so callers
 /// MUST admit project trust first. This API independently refuses untrusted use.
 pub fn capture(
@@ -82,23 +178,12 @@ pub fn capture(
                 })
                 .is_some_and(|source| source.contains("[tool.pytest")));
     let mut catalog = Catalog::default();
-    let known = cache.lock().ok().and_then(|values| {
-        values
-            .iter()
-            .find(|(key, (at, catalog))| {
-                key.root == root
-                    && key.interpreter == interpreter
-                    && at.elapsed() < Duration::from_secs(30)
-                    && catalog.installed.is_some()
-            })
-            .map(|(_, (_, catalog))| {
-                (
-                    catalog.installed.clone(),
-                    catalog.interpreter_valid,
-                    catalog.marker_environment.clone(),
-                )
-            })
-    });
+    let packages_key = (root.to_path_buf(), interpreter.to_path_buf());
+    let packages = PACKAGES_CACHE.get_or_init(Default::default);
+    let known = packages
+        .lock()
+        .ok()
+        .and_then(|values| values.get(&packages_key).cloned());
     let (installed, interpreter_valid, marker_environment) = if let Some(known) = known {
         known
     } else {
@@ -107,12 +192,7 @@ pub fn capture(
             .args(["-I", "-c", PACKAGES])
             .current_dir(root)
             .env("PYTHONDONTWRITEBYTECODE", "1");
-        match crate::native_skeleton::supervise_tool(
-            &mut command,
-            cancel,
-            Duration::from_secs(5),
-            2 * 1024 * 1024,
-        ) {
+        let value = match run_tool(&mut command, cancel) {
             Ok((output, _)) => {
                 let value = String::from_utf8_lossy(&output)
                     .lines()
@@ -132,7 +212,13 @@ pub fn capture(
                     .unwrap_or((None, Some(false), Vec::new()))
             }
             Err(_) => (None, None, Vec::new()),
+        };
+        if !cancel.is_cancelled() {
+            if let Ok(mut values) = packages.lock() {
+                values.insert(packages_key, value.clone());
+            }
         }
+        value
     };
 
     if django {
@@ -145,12 +231,7 @@ pub fn capture(
             .envs(facet.environment(root))
             .current_dir(root)
             .env("PYTHONDONTWRITEBYTECODE", "1");
-        if let Ok((out, _)) = crate::native_skeleton::supervise_tool(
-            &mut command,
-            cancel,
-            Duration::from_secs(5),
-            2 * 1024 * 1024,
-        ) {
+        if let Ok((out, _)) = run_tool(&mut command, cancel) {
             if let Some(line) = String::from_utf8_lossy(&out)
                 .lines()
                 .rev()
@@ -162,7 +243,10 @@ pub fn capture(
             }
         }
     }
-    if file.extension().is_some_and(|extension| extension == "py") && !cancel.is_cancelled() {
+    if file.extension().is_some_and(|extension| extension == "py")
+        && !cancel.is_cancelled()
+        && mentions_web_framework(file)
+    {
         // Inspect actual registered framework metadata, never invoke endpoints.
         let mut command = crate::interpreter::interpreter_command(interpreter);
         command
@@ -171,12 +255,7 @@ pub fn capture(
             .arg(file)
             .current_dir(root)
             .env("PYTHONDONTWRITEBYTECODE", "1");
-        if let Ok((out, _)) = crate::native_skeleton::supervise_tool(
-            &mut command,
-            cancel,
-            Duration::from_secs(5),
-            2 * 1024 * 1024,
-        ) {
+        if let Ok((out, _)) = run_tool(&mut command, cancel) {
             if let Some(issues) = String::from_utf8_lossy(&out)
                 .lines()
                 .rev()
@@ -193,33 +272,56 @@ pub fn capture(
     catalog.marker_environment = marker_environment;
     catalog.interpreter_valid = interpreter_valid;
     if pytest && !cancel.is_cancelled() {
-        let mut command = crate::interpreter::interpreter_command(interpreter);
-        command
-            .arg("-m")
-            .arg("pytest")
-            .args(["--fixtures", "-q", "--color=no"])
-            .arg(file)
-            .current_dir(root)
-            .env("PYTHONDONTWRITEBYTECODE", "1");
-        if let Ok((out, _)) = crate::native_skeleton::supervise_tool(
-            &mut command,
-            cancel,
-            Duration::from_secs(5),
-            2 * 1024 * 1024,
-        ) {
-            for line in String::from_utf8_lossy(&out).lines().take(20000) {
-                if let Some((head, _)) = line.split_once(" -- ") {
-                    let name = head.split_whitespace().next().unwrap_or("");
-                    if !name.is_empty()
-                        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
-                    {
-                        catalog.fixtures.push(name.to_string());
+        let fixtures_key = (
+            root.to_path_buf(),
+            interpreter.to_path_buf(),
+            file.to_path_buf(),
+        );
+        let stamps = fixture_stamps(root, file);
+        let fixtures = FIXTURES_CACHE.get_or_init(Default::default);
+        let known = fixtures.lock().ok().and_then(|values| {
+            values
+                .get(&fixtures_key)
+                .filter(|(old, _)| *old == stamps)
+                .map(|(_, names)| names.clone())
+        });
+        if let Some(names) = known {
+            catalog.fixtures_complete = names.is_some();
+            catalog.fixtures = names.unwrap_or_default();
+        } else {
+            let mut command = crate::interpreter::interpreter_command(interpreter);
+            command
+                .arg("-m")
+                .arg("pytest")
+                .args(["--fixtures", "-q", "--color=no"])
+                .arg(file)
+                .current_dir(root)
+                .env("PYTHONDONTWRITEBYTECODE", "1");
+            let listed = run_tool(&mut command, cancel);
+            if let Ok((out, _)) = &listed {
+                for line in String::from_utf8_lossy(out).lines().take(20000) {
+                    if let Some((head, _)) = line.split_once(" -- ") {
+                        let name = head.split_whitespace().next().unwrap_or("");
+                        if !name.is_empty()
+                            && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+                        {
+                            catalog.fixtures.push(name.to_string());
+                        }
                     }
                 }
+                catalog.fixtures.sort();
+                catalog.fixtures.dedup();
+                catalog.fixtures_complete = true;
             }
-            catalog.fixtures.sort();
-            catalog.fixtures.dedup();
-            catalog.fixtures_complete = true;
+            if !cancel.is_cancelled() {
+                if let Ok(mut values) = fixtures.lock() {
+                    if values.len() >= 256 {
+                        values.clear();
+                    }
+                    let names = listed.is_ok().then(|| catalog.fixtures.clone());
+                    values.insert(fixtures_key, (stamps, names));
+                }
+            }
         }
     }
     if cancel.is_cancelled() {
@@ -385,6 +487,15 @@ print('RUSTPY_PACKAGES:'+json.dumps(result))
 /// Package installation and explicit cache invalidation retire all observed
 /// runtime metadata for this interpreter without retaining stale catalogues.
 pub fn invalidate(root: &Path, interpreter: Option<&Path>) {
+    let retired = |key_root: &Path, key_interpreter: &Path| {
+        key_root == root && interpreter.is_none_or(|interpreter| key_interpreter == interpreter)
+    };
+    if let Some(Ok(mut values)) = PACKAGES_CACHE.get().map(Mutex::lock) {
+        values.retain(|(key_root, key_interpreter), _| !retired(key_root, key_interpreter));
+    }
+    if let Some(Ok(mut values)) = FIXTURES_CACHE.get().map(Mutex::lock) {
+        values.retain(|(key_root, key_interpreter, _), _| !retired(key_root, key_interpreter));
+    }
     if let Some(cache) = CACHE.get() {
         if let Ok(mut values) = cache.lock() {
             values.retain(|key, _| {
@@ -505,5 +616,52 @@ mod tests {
             &token,
         );
         assert!(!catalog.django_complete && !catalog.fixtures_complete);
+    }
+
+    /// Analysing a file again after an edit (a new analysis revision) starts
+    /// no interpreter: the distributions are listed once, the web check runs
+    /// only for files that mention a web framework and pytest's fixtures are
+    /// listed again only when a file they come from changed.
+    #[cfg(unix)]
+    #[test]
+    fn repeated_analyses_start_the_interpreter_only_when_its_inputs_changed() {
+        let python = Path::new("/usr/bin/python3");
+        if !python.is_file() {
+            eprintln!("skipped: no /usr/bin/python3");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let main = root.join("main.py");
+        std::fs::write(&main, "def greet(name):\n    return 'Hello ' + name\n").unwrap();
+        let token = CancellationToken::new();
+        let analyse = |revision, file: &Path| {
+            let before = process_count();
+            capture(&root, python, revision, file, true, &token);
+            process_count() - before
+        };
+        assert_eq!(analyse(1, &main), 1, "the distributions are listed once");
+        assert_eq!(analyse(2, &main), 0);
+        assert_eq!(analyse(3, &main), 0);
+        // A test file in a pytest project: fixtures listed once per change.
+        std::fs::write(root.join("conftest.py"), "").unwrap();
+        let test = root.join("test_main.py");
+        std::fs::write(&test, "def test_greet():\n    pass\n").unwrap();
+        assert_eq!(analyse(4, &test), 1);
+        assert_eq!(analyse(5, &test), 0);
+        std::fs::write(root.join("conftest.py"), "import pytest\n").unwrap();
+        assert_eq!(
+            analyse(6, &test),
+            1,
+            "a changed conftest.py lists them again"
+        );
+        // A file that imports a web framework is still checked.
+        std::fs::remove_file(root.join("conftest.py")).unwrap();
+        let app = root.join("app.py");
+        std::fs::write(&app, "from flask import Flask\n").unwrap();
+        assert_eq!(analyse(7, &app), 1);
+        // Installing packages retires what was listed.
+        invalidate(&root, Some(python));
+        assert_eq!(analyse(8, &main), 1);
     }
 }

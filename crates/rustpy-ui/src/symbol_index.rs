@@ -579,6 +579,9 @@ pub struct SymbolIndexes {
     /// Library directories and their modification times when the library index was last refreshed.
     library_roots: Vec<(PathBuf, Option<SystemTime>)>,
     roots_checked: Option<Instant>,
+    /// Counts the library directory changes noticed (packages installed or
+    /// removed outside the project): the IDE re-reads its analysis then.
+    library_changes: u64,
     snapshot: IndexSnapshot,
     /// Settings page state.
     pub page: SharedIndexesPage,
@@ -609,6 +612,7 @@ impl SymbolIndexes {
             project_changed_at: None,
             library_roots: Vec::new(),
             roots_checked: None,
+            library_changes: 0,
             snapshot: IndexSnapshot::default(),
             page: SharedIndexesPage::default(),
         }
@@ -798,10 +802,16 @@ impl SymbolIndexes {
         let dirs: Vec<PathBuf> = self.library_roots.iter().map(|(d, _)| d.clone()).collect();
         if dir_stamps(&dirs) != self.library_roots {
             log::debug!("index: a library directory changed; refreshing");
+            self.library_changes += 1;
             self.refresh_library(Duration::ZERO);
         } else {
             self.refresh_library(LIBRARY_REFRESH_INTERVAL);
         }
+    }
+
+    /// How many times a library directory was seen to change (see `maintain`).
+    pub fn library_changes(&self) -> u64 {
+        self.library_changes
     }
 
     /// Refreshes the library index unless that happened less than `min_age` ago.

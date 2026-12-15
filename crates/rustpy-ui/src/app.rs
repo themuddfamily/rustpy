@@ -975,6 +975,8 @@ pub struct IdeApp {
     measured_sessions: run_configuration_sessions::State,
     run_console_state: run_console::State,
     local_history_runtime: local_history_workflows::Runtime,
+    /// The Git status refresh running in the background (see `refresh_git`).
+    git_status_job: Option<GitStatusJob>,
     directory_diff_domain: rustpy_core::CancellationToken,
     directory_diff_draining: Vec<directory_diff::DirectoryJob>,
     directory_comparison_suspended: bool,
@@ -1280,6 +1282,7 @@ impl IdeApp {
             measured_sessions: run_configuration_sessions::State::default(),
             run_console_state: run_console::State::default(),
             local_history_runtime: local_history_workflows::Runtime::default(),
+            git_status_job: None,
             directory_diff_domain: rustpy_core::CancellationToken::new(),
             directory_diff_draining: Vec::new(),
             directory_comparison_suspended: false,
@@ -1870,26 +1873,60 @@ impl IdeApp {
             self.line_changes = None;
             return;
         }
+        // Without a complete account of the changes from the watcher, the
+        // status is polled; otherwise it is refreshed when something asks
+        // for it (a watcher event, a Git operation: `git_refreshed` reset).
+        let poll = !self.watcher_covers_project();
         let Some(p) = &mut self.project else { return };
         let Some(git) = &p.git else { return };
-        if now - p.git_refreshed > 2.0 {
-            p.tree.vcs_status = git.status_map();
-            for root in &self.vcs_workspace.mappings.roots {
-                if root != git.root() {
-                    if let Some(repo) = GitRepo::discover(root) {
-                        p.tree.vcs_status.extend(repo.status_map());
-                    }
-                }
+        if let Some(result) = self
+            .git_status_job
+            .as_mut()
+            .and_then(|job| job.handle.try_result())
+        {
+            let job = self.git_status_job.take().expect("polled job");
+            if let Some(Ok((mut status, branch))) = (job.root == git.root()).then_some(result) {
+                status.retain(|path, _| {
+                    self.vcs_workspace
+                        .mappings
+                        .provider_for(path)
+                        .is_none_or(|(_, provider)| provider == rustpy_vcs::provider::Provider::Git)
+                });
+                p.tree.vcs_status = status;
+                p.git_branch = branch;
+                self.line_changes = None;
             }
-            p.git_branch = git.current_branch();
-            p.tree.vcs_status.retain(|path, _| {
-                self.vcs_workspace
-                    .mappings
-                    .provider_for(path)
-                    .is_none_or(|(_, provider)| provider == rustpy_vcs::provider::Provider::Git)
-            });
+        }
+        let requested = p.git_refreshed < 0.0;
+        if self.git_status_job.is_none() && (requested || (poll && now - p.git_refreshed > 2.0)) {
+            // `git status` reads every file of the work tree: never on the UI thread.
+            let root = git.root().to_path_buf();
+            let others: Vec<PathBuf> = self
+                .vcs_workspace
+                .mappings
+                .roots
+                .iter()
+                .filter(|other| other.as_path() != root)
+                .cloned()
+                .collect();
+            let repository = root.clone();
+            let handle = rustpy_core::TaskManager::global()
+                .task("Git status")
+                .hidden()
+                .spawn(move |progress| {
+                    let git = GitRepo::discover(&repository)
+                        .ok_or_else(|| rustpy_core::TaskError::from("Repository unavailable"))?;
+                    let mut status = git.status_map();
+                    for other in &others {
+                        progress.check()?;
+                        if let Some(repo) = GitRepo::discover(other) {
+                            status.extend(repo.status_map());
+                        }
+                    }
+                    Ok((status, git.current_branch()))
+                });
+            self.git_status_job = Some(GitStatusJob { root, handle });
             p.git_refreshed = now;
-            self.line_changes = None;
         }
         // Gutter markers for the active tab.
         if let Some(i) = self.active {
@@ -13366,9 +13403,19 @@ impl eframe::App for IdeApp {
         }
         self.persist_terminal_layout();
         self.checkpoint_task_context();
+        self.flush_local_history();
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }
+}
+
+/// A background Git status refresh of the repository at `root`.
+struct GitStatusJob {
+    root: PathBuf,
+    handle: rustpy_core::TaskHandle<(
+        std::collections::HashMap<PathBuf, rustpy_vcs::FileStatus>,
+        Option<String>,
+    )>,
 }
 
 fn default_name_for(kind: &str) -> &'static str {
