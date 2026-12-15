@@ -101,6 +101,14 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   History share one read-only snapshot of each version of the text (about 6 MB less
   allocated per keystroke in a 240 KB file). The editor's row layout is reused between
   frames instead of being rebuilt.
+- **Performance:** opening a project walks its folders once and parses each Python file at
+  most once; the separate "Indexing" pass is gone and "Add import" fixes take their names
+  from the symbol index. Import completion, Find Usages, the TODO scan and Search Everywhere
+  use the project's file list instead of walking the project, and honour excluded folders.
+- **Performance:** a replaced analysis database is freed in the background instead of in a
+  UI frame, the gutter's navigation markers no longer start work for each step of opening
+  a project, and Django metadata is computed again only when the files its set-up loaded
+  change.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
