@@ -682,6 +682,7 @@ mod tests {
 
     /// Tests that count interpreter processes run one at a time: `capture`
     /// runs one catalogue at a time and skips others meanwhile.
+    #[cfg(unix)]
     static SERIAL: Mutex<()> = Mutex::new(());
     #[test]
     fn untrusted_or_cancelled_catalogue_never_starts_selected_interpreter() {

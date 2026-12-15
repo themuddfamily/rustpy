@@ -220,22 +220,18 @@ fn import_completion_takes_the_file_list_instead_of_walking() {
     }
 }
 
-/// The start-up frames start the gutter's navigation worker at most once:
-/// none while the file list is still being built (each step of opening the
-/// project changed what it was asked for, and each change started a worker
-/// that found nothing), and none in a project too large for it to search.
+/// No gutter navigation worker starts while the project's file list is still
+/// being built (each step of opening the project changed what it was asked
+/// for, and each change started a worker that found nothing), nor in a project
+/// too large for it to search. (The settling of other changes is tested in
+/// `gutter_actions`.)
 #[test]
-fn startup_runs_gutter_navigation_at_most_once() {
-    for (files, most) in [(300, 0), (20, 1)] {
-        super::gutter_actions::RUNS.with(|runs| runs.set(0));
-        let mut s = Startup::new(files);
-        s.settle(Duration::from_millis(500));
-        let runs = super::gutter_actions::RUNS.with(|runs| runs.get());
-        assert!(
-            runs <= most,
-            "gutter navigation ran {runs} times at start-up ({files} files)"
-        );
-    }
+fn opening_a_large_project_runs_no_gutter_navigation() {
+    super::gutter_actions::RUNS.with(|runs| runs.set(0));
+    let mut s = Startup::new(300);
+    s.settle(Duration::from_millis(500));
+    let runs = super::gutter_actions::RUNS.with(|runs| runs.get());
+    assert_eq!(runs, 0, "gutter navigation ran {runs} times at start-up");
 }
 
 /// Prints the start-up timeline of a large project: counts first, wall clock

@@ -60,7 +60,16 @@ pub(super) struct Scheduler {
     job: Option<Job>,
     queued: Option<Request>,
     published: Option<(Request, Markers)>,
+    /// The newest request and when it was first made: a worker starts once
+    /// it has stayed the same for [`SETTLE`].
+    pending: Option<(Request, std::time::Instant)>,
 }
+
+/// How long a request must stay unchanged before a worker starts for it.
+/// Opening a project changes it several times in quick succession (the
+/// analysis database, run-time types, the watcher's clock); each change used to
+/// start a worker whose result was thrown away.
+pub(super) const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 impl Drop for Scheduler {
     fn drop(&mut self) {
         self.cancel();
@@ -74,8 +83,13 @@ impl Scheduler {
         }
         self.queued = None;
         self.published = None;
+        self.pending = None;
     }
     pub fn request(&mut self, request: Request) -> Markers {
+        self.request_at(request, std::time::Instant::now())
+    }
+    /// [`Self::request`] at `now`.
+    pub fn request_at(&mut self, request: Request, now: std::time::Instant) -> Markers {
         if let Some((old, lenses)) = &self.published {
             if old.matches(&request) && request.current() {
                 return lenses.clone();
@@ -89,6 +103,7 @@ impl Scheduler {
                 job.handle.cancel();
             }
             self.queued = None;
+            self.pending = None;
             self.published = Some((request, Markers::Unavailable));
             return Markers::Unavailable;
         }
@@ -102,10 +117,21 @@ impl Scheduler {
         if let Some(job) = &self.job {
             job.handle.cancel();
         }
-        let pending = Markers::Pending;
+        match &self.pending {
+            Some((old, since)) if old.matches(&request) => {
+                if now.duration_since(*since) < SETTLE {
+                    return Markers::Pending;
+                }
+            }
+            _ => {
+                self.pending = Some((request, now));
+                return Markers::Pending;
+            }
+        }
+        self.pending = None;
         self.queued = Some(request);
         self.start_queued();
-        pending
+        Markers::Pending
     }
     fn start_queued(&mut self) {
         if self.job.is_some() {
@@ -353,6 +379,45 @@ mod tests {
             compute(&req, &ProgressReporter::new()).unwrap(),
             Markers::Unavailable
         );
+    }
+    /// A worker starts for a request only once it has stayed the same for
+    /// [`SETTLE`]: the changes of a project being opened start none.
+    #[test]
+    fn workers_start_for_settled_requests_only() {
+        RUNS.with(|runs| runs.set(0));
+        let mut scheduler = Scheduler::default();
+        let start = std::time::Instant::now();
+        let first = request("class A:\n    pass\n");
+        assert_eq!(scheduler.request_at(first.clone(), start), Markers::Pending);
+        // Changed within the settle time (another revision, say): no worker.
+        let mut second = first.clone();
+        second.stamp.content_generation += 1;
+        let soon = start + SETTLE / 2;
+        assert_eq!(scheduler.request_at(second.clone(), soon), Markers::Pending);
+        assert_eq!(
+            scheduler.request_at(second.clone(), soon + SETTLE / 4),
+            Markers::Pending
+        );
+        assert_eq!(RUNS.with(|runs| runs.get()), 0);
+        // Unchanged for the settle time: one worker.
+        let later = soon + SETTLE;
+        assert_eq!(
+            scheduler.request_at(second.clone(), later),
+            Markers::Pending
+        );
+        assert_eq!(
+            scheduler.request_at(second.clone(), later),
+            Markers::Pending
+        );
+        assert_eq!(RUNS.with(|runs| runs.get()), 1);
+        // A request that cannot have markers starts none.
+        let mut incomplete = second;
+        incomplete.stamp.complete = false;
+        assert_eq!(
+            scheduler.request_at(incomplete.clone(), later + SETTLE * 2),
+            Markers::Unavailable
+        );
+        assert_eq!(RUNS.with(|runs| runs.get()), 1);
     }
     #[test]
     fn cancelled_query_has_no_partial_result() {

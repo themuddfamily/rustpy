@@ -63,7 +63,9 @@ impl IdeApp {
             self.gutter_actions.cancel();
             return;
         }
-        let Some(project) = self.project.as_ref() else {
+        // While the interpreter is being discovered the analysis database is
+        // about to be replaced: what a worker would compute is thrown away.
+        let Some(project) = self.project.as_ref().filter(|p| p.interpreter_rx.is_none()) else {
             self.gutter_actions.cancel();
             return;
         };
