@@ -96,6 +96,11 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 - **Performance:** the editor's Git change markers are computed in the background after a
   pause in typing, with the HEAD text cached until Git reports a change; typing no longer
   reads the repository or diffs the file on the UI thread.
+- **Performance:** typing in a long file no longer copies the whole document several times
+  per keystroke: reparsing, highlighting, analysis, run markers, TODO highlights and Local
+  History share one read-only snapshot of each version of the text (about 6 MB less
+  allocated per keystroke in a 240 KB file). The editor's row layout is reused between
+  frames instead of being rebuilt.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
