@@ -34,7 +34,7 @@ The published-release verification below records the current evidence and remain
 
 | Roadmap item | What is missing |
 |---|---|
-| §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run on a PC with a real GPU |
+| §8 Cross-platform builds | Developer ID signing and notarisation on macOS; a Windows GUI run natively on ARM64 and of the Direct3D 12 path on a real machine |
 | §8 Accessibility | Context menus are exposed as buttons; some Settings pages have unnamed sliders and fields; NVDA has not been observed reading a progress bar; nobody has listened to NVDA's speech, only read its log |
 | §8 Quality | Recorded corpus, CPython oracle and fuzz runs with provisioned inputs remain outstanding |
 
