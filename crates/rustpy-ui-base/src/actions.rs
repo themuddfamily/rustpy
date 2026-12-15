@@ -672,9 +672,39 @@ impl fmt::Display for KeyChord {
 }
 
 /// Maps key chords to actions. Later entries override earlier ones.
+///
+/// Cheap to clone: the bindings are shared until one of the copies changes
+/// them (the window draws with a copy of the keymap every frame).
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
     pub name: String,
+    data: std::sync::Arc<KeymapData>,
+}
+
+impl Keymap {
+    /// Whether `other` is this keymap or an unchanged copy of it.
+    pub fn same_bindings(&self, other: &Keymap) -> bool {
+        self.name == other.name && std::sync::Arc::ptr_eq(&self.data, &other.data)
+    }
+}
+
+impl std::ops::Deref for Keymap {
+    type Target = KeymapData;
+    fn deref(&self) -> &KeymapData {
+        &self.data
+    }
+}
+
+impl std::ops::DerefMut for Keymap {
+    fn deref_mut(&mut self) -> &mut KeymapData {
+        std::sync::Arc::make_mut(&mut self.data)
+    }
+}
+
+/// The bindings of a [`Keymap`].
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct KeymapData {
     bindings: FxHashMap<KeyChord, Action>,
     by_action: FxHashMap<Action, Vec<KeyChord>>,
     /// The preset's own shortcuts per action: what the user's changes are
@@ -1059,6 +1089,18 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keymap_copies_share_bindings_until_one_changes() {
+        let keymap = Keymap::default_keymap();
+        let mut copy = keymap.clone();
+        assert!(copy.same_bindings(&keymap));
+        let chord = KeyChord::parse("Ctrl+Alt+Shift+F12").unwrap();
+        copy.bind(chord, Action::Save);
+        assert!(!copy.same_bindings(&keymap));
+        assert_eq!(copy.lookup(chord), Some(Action::Save));
+        assert_eq!(keymap.lookup(chord), None, "the original is unchanged");
+    }
 
     #[test]
     fn parses_and_displays_chords() {

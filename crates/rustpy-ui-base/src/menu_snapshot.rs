@@ -18,6 +18,15 @@ pub fn key(ctx: &egui::Context) -> egui::Id {
 /// actual project owner; inherited preferences are never republished as owners.
 pub fn appearance_owner(ctx: &egui::Context) -> Option<egui::ViewportId> {
     let current = ctx.viewport_id();
+    let published = |viewport: egui::ViewportId| {
+        let key = egui::Id::new(("custom-menu-settings", viewport));
+        ctx.data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(key).is_some())
+    };
+    // The usual case, asked by every menu title and tooltip each frame:
+    // the viewport publishes its own snapshot.
+    if published(current) {
+        return Some(current);
+    }
     let parents = ctx.input(|input| {
         input
             .raw
@@ -32,8 +41,7 @@ pub fn appearance_owner(ctx: &egui::Context) -> Option<egui::ViewportId> {
         if !visited.insert(candidate) {
             return None;
         }
-        let key = egui::Id::new(("custom-menu-settings", candidate));
-        if ctx.data(|data| data.get_temp::<std::sync::Arc<Snapshot>>(key).is_some()) {
+        if published(candidate) {
             return Some(candidate);
         }
         candidate = parents.get(&candidate).copied().flatten()?;
