@@ -447,6 +447,7 @@ impl Ide {
 
     /// Draws idle frames (letting background work run between them) until
     /// one asks for no frame within 200 ms; how many that took.
+    #[cfg(unix)]
     fn settle(&mut self, limit: usize) -> Option<usize> {
         (0..limit).find(|_| {
             std::thread::sleep(Duration::from_millis(10));
