@@ -5,6 +5,7 @@
 //! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod accessibility;
+pub mod background_save;
 pub mod branches;
 pub mod bundle;
 pub mod chrome;
@@ -1222,6 +1223,22 @@ impl Settings {
         persist::save_global(&Self::settings_path(), self)?;
         path_variables::install(&self.path_variables);
         Ok(())
+    }
+
+    /// [`Settings::save`] for periodic saves: the file is written on a writer
+    /// thread (merging the same way), so the caller never waits for the disk.
+    /// A newer call replaces one still queued; [`Settings::save`],
+    /// [`Settings::load`] and [`Settings::flush_background_saves`] wait for it.
+    /// Write errors are logged.
+    pub fn save_in_background(&self) {
+        persist::save_global_in_background(&Self::settings_path(), self);
+        path_variables::install(&self.path_variables);
+    }
+
+    /// Waits up to `timeout` until background saves are on disk; false when
+    /// one is still being written.
+    pub fn flush_background_saves(timeout: std::time::Duration) -> bool {
+        persist::flush_background(timeout)
     }
 
     pub fn add_recent_project(&mut self, path: &Path) {

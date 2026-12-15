@@ -6053,7 +6053,15 @@ impl IdeApp {
     }
 
     fn save_workspace(&mut self) -> bool {
-        let Some(p) = &self.project else { return true };
+        let Some(ws) = self.workspace_to_save() else {
+            return true;
+        };
+        self.commit_workspace(ws, true)
+    }
+
+    /// This window's workspace as it should be saved; None without a project.
+    fn workspace_to_save(&self) -> Option<Workspace> {
+        let p = self.project.as_ref()?;
         let on_disk = self.effective_workspace();
         let legacy_roots = !rustpy_project::project::ProjectModel::exists(&p.root);
         // Choices belong to files, including files that currently have no tab.
@@ -6121,7 +6129,7 @@ impl IdeApp {
             ..Default::default()
         };
         self.breakpoints.write_to(&mut ws);
-        self.commit_workspace(ws, true)
+        Some(ws)
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
@@ -12834,6 +12842,7 @@ impl eframe::App for IdeApp {
         }
         self.observe_navigation();
         self.observe_local_history(&ctx);
+        self.poll_workspace_writer();
         self.project_view_dialog(&ctx);
         self.autoscroll_from_source();
         self.refresh_git(now);
@@ -13401,11 +13410,13 @@ impl eframe::App for IdeApp {
         if self.coordinated_quit_active() || self.coordinated_quit_committed {
             return;
         }
-        self.save_workspace();
-        let _ = self.settings_to_persist().save();
+        // Periodic: both files are written on background writers.
+        self.save_workspace_in_background();
+        self.settings_to_persist().save_in_background();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_background_saves();
         if self.coordinated_quit_active() || self.coordinated_quit_committed {
             return;
         }

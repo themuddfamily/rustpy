@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
@@ -316,7 +317,43 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The writer of periodic saves (see [`save_global_in_background`]).
+fn background() -> &'static crate::background_save::LatestWriter<(PathBuf, Box<Settings>)> {
+    static WRITER: std::sync::OnceLock<
+        crate::background_save::LatestWriter<(PathBuf, Box<Settings>)>,
+    > = std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        crate::background_save::LatestWriter::new(
+            "settings",
+            |(path, settings): (PathBuf, Box<Settings>)| {
+                let mut guard = lock(&BASELINE);
+                let base = guard.get_or_insert_with(|| Baseline {
+                    path: path.clone(),
+                    value: None,
+                    backed_up: None,
+                });
+                save_to(&path, &settings, base).map_err(|e| e.to_string())
+            },
+        )
+    })
+}
+
+/// How long a synchronous save or load waits for a background save to finish.
+const FLUSH_WAIT: Duration = Duration::from_secs(10);
+
+/// Writes `settings` on the settings writer thread; a newer call replaces one
+/// still queued. Synchronous saves and loads wait for it first.
+pub(crate) fn save_global_in_background(path: &Path, settings: &Settings) {
+    background().submit((path.to_path_buf(), Box::new(settings.clone())));
+}
+
+/// Waits (bounded) until background saves are on disk. False on timeout.
+pub(crate) fn flush_background(timeout: Duration) -> bool {
+    background().flush(timeout)
+}
+
 pub(crate) fn load_global(path: &Path) -> Settings {
+    flush_background(FLUSH_WAIT);
     let (s, base, err) = load_from(path);
     *lock(&BASELINE) = Some(base);
     *lock(&LOAD_ERROR) = err;
@@ -324,6 +361,10 @@ pub(crate) fn load_global(path: &Path) -> Settings {
 }
 
 pub(crate) fn save_global(path: &Path, settings: &Settings) -> anyhow::Result<()> {
+    // This newer state replaces a queued periodic save; one being written
+    // finishes first so the file never goes back to it.
+    background().discard_queued();
+    flush_background(FLUSH_WAIT);
     let mut guard = lock(&BASELINE);
     let base = guard.get_or_insert_with(|| Baseline {
         path: path.to_path_buf(),
@@ -418,6 +459,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m, json!({"trusted_projects": ["/q", "/r"]}));
+    }
+
+    #[test]
+    fn background_saves_end_with_the_newest_state_and_a_synchronous_save_wins() {
+        let dir = tmp_dir("background");
+        let path = dir.join("settings.json");
+        let mut settings = Settings::default_with_flags();
+        for size in 1..=5 {
+            settings.editor.tab_size = size;
+            save_global_in_background(&path, &settings);
+        }
+        assert!(flush_background(Duration::from_secs(10)));
+        assert_eq!(load_from(&path).0.editor.tab_size, 5);
+        settings.editor.tab_size = 6;
+        save_global_in_background(&path, &settings);
+        settings.editor.tab_size = 7;
+        save_global(&path, &settings).unwrap();
+        assert!(flush_background(Duration::from_secs(10)));
+        assert_eq!(
+            load_from(&path).0.editor.tab_size,
+            7,
+            "a queued periodic save never overwrites a later synchronous save"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
