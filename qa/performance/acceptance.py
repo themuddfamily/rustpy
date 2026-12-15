@@ -21,9 +21,11 @@ def freeze_warnings(log_text):
 
     The watchdog warns while a frame still runs and the frame warns again when it ends; both
     describe one freeze, reported with the frame's final duration (unless the frame was shorter
-    than what the watchdog saw: then the two are different frames). Log times are UTC seconds;
-    `began_epoch_s` estimates when the freeze began (mid-second end minus its duration).
+    than what the watchdog saw: then the two are different frames). Log times are UTC seconds,
+    so a freeze began between `earliest_epoch_s` and `latest_epoch_s` (both warnings narrow it).
     """
+    def freeze(at, ms, action, ended):
+        return dict(at_epoch_s=at, ms=ms, action=action, ended=ended, earliest_epoch_s=at-ms/1000, latest_epoch_s=at+1-ms/1000)
     found, busy = [], None
     for line in log_text.splitlines():
         match = FREEZE_LINE.match(line)
@@ -32,16 +34,17 @@ def freeze_warnings(log_text):
         at = calendar.timegm(time.strptime(match[1], "%Y-%m-%dT%H:%M:%S"))
         if match[2] is not None:
             if busy: found.append(busy)
-            busy = dict(at_epoch_s=at, ms=int(match[2]), action=match[3], ended=False)
+            busy = freeze(at, int(match[2]), match[3], False)
             continue
-        frame = dict(at_epoch_s=at, ms=int(match[4]), action=match[5], ended=True)
+        frame = freeze(at, int(match[4]), match[5], True)
         if busy and (frame["ms"] < busy["ms"] or at - busy["at_epoch_s"] > frame["ms"]/1000+2):
             found.append(busy)
+        elif busy and busy["earliest_epoch_s"] <= frame["latest_epoch_s"] and frame["earliest_epoch_s"] <= busy["latest_epoch_s"]:
+            frame["earliest_epoch_s"] = max(frame["earliest_epoch_s"], busy["earliest_epoch_s"])
+            frame["latest_epoch_s"] = min(frame["latest_epoch_s"], busy["latest_epoch_s"])
         busy = None
         found.append(frame)
     if busy: found.append(busy)
-    for freeze in found:
-        freeze["began_epoch_s"] = freeze["at_epoch_s"]+.5-freeze["ms"]/1000
     return found
 
 
@@ -74,7 +77,8 @@ def dialog_timings(valid, freezes):
                 step["worst_input_frame_ms"] = worst(step["worst_input_frame_ms"], data["ms"])
     unplaced = []
     for freeze in freezes:
-        label = step_of(int(freeze["began_epoch_s"]*1e9), intervals)
+        # The step running at the latest time the freeze can have begun.
+        label = step_of(int(freeze["latest_epoch_s"]*1e9), intervals)
         entry = dict(ms=freeze["ms"], action=freeze["action"], ended=freeze["ended"], step=label)
         (steps[label]["freezes"] if label else unplaced).append(entry)
     return steps, unplaced

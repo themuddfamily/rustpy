@@ -142,6 +142,8 @@ RUSTPY_LOG = """\
 [2026-01-10T10:00:04Z DEBUG rustpy_core::tasks] background task 'Analyzing util.py' Cancelled after 80 ms
 [2026-01-10T10:00:05Z DEBUG rustpy_ui::app::analysis_jobs] analysis of C:\\Users\\Public\\work\\project\\main.py took 296 ms (0 problems, 1 hints; 3 runs, 0 cache hits, 1 cached, 1214 retained bytes)
 [2026-01-10T10:00:10Z DEBUG rustpy_ui::freeze] frames with input: n=7 p50=2 ms p95=7 ms max=10 ms
+[2026-01-10T10:00:12Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1249 ms (last action: typing). Background tasks: [].
+[2026-01-10T10:00:13Z WARN  rustpy_ui::freeze] UI freeze: a frame took 2645 ms (last action: typing)
 [2026-01-10T10:00:21Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1224 ms (last action: typing). Background tasks: [].
 [2026-01-10T10:00:22Z DEBUG rustpy_ui::freeze] frames with input: n=14 p50=3 ms p95=12 ms max=1903 ms
 [2026-01-10T10:00:22Z WARN  rustpy_ui::freeze] UI freeze: a frame took 1903 ms (last action: typing)
@@ -199,7 +201,8 @@ SPEC = {
     'ours': [200, 300],
     'foreground': [{'at': 0.5, 'pid': 50}, {'at': 2.5, 'pid': 200}, {'at': 9.9, 'pid': 0}, {'at': 10.05, 'pid': 200},
                    {'at': 30.02, 'pid': 999}, {'at': 31.0, 'pid': 200}],
-    'stops': [{'stop': 'Ctrl+Alt+S opens Settings', 'sent': 9.98, 'ended': 12.0},
+    'stops': [{'stop': 'Ctrl+Alt+S opens Settings', 'sent': 9.98, 'ended': 11.16},
+              {'stop': 'Settings: type a word', 'sent': 11.24, 'ended': 14.0},
               {'stop': 'Settings: filter pages for Accessibility', 'sent': 19.99, 'ended': 23.0},
               {'stop': 'Settings: Tab', 'sent': 29.99, 'ended': 32.0},
               {'stop': 'Escape, nothing said', 'sent': 35.0, 'ended': 36.0},
@@ -280,15 +283,17 @@ class WindowsAcceptanceTimingTests(unittest.TestCase):
         freezes = self.out['part_b']['freezes']
         # The watchdog's "busy" warning and the frame's own warning are one freeze.
         # A frame shorter than what the watchdog saw is another freeze.
-        self.assertEqual([(f['ms'], f['ended']) for f in freezes], [(1903, True), (1244, False), (1071, True), (1001, False)])
-        self.assertEqual(freezes[0]['step'], 'Settings: filter pages for Accessibility')
-        self.assertEqual(freezes[0]['action'], 'typing')
-        self.assertTrue(freezes[0]['ended'])
-        self.assertIn('1903 ms during Settings: filter pages for Accessibility, last action: typing', freezes[0]['text'])
-        # Still busy when last seen, after the last stop.
-        self.assertEqual(freezes[3]['step'], 'between script steps')
+        self.assertEqual([(f['ms'], f['ended']) for f in freezes], [(2645, True), (1903, True), (1244, False), (1071, True), (1001, False)])
+        # Both warnings together: it began between 10.751 and 11.355 s, so after the typing
+        # started at 11.24 s (the previous stop ended at 11.16 s).
+        self.assertEqual(freezes[0]['step'], 'Settings: type a word')
+        self.assertEqual(freezes[1]['step'], 'Settings: filter pages for Accessibility')
+        self.assertEqual(freezes[1]['action'], 'typing')
+        self.assertIn('1903 ms during Settings: filter pages for Accessibility, last action: typing', freezes[1]['text'])
+        # Still busy when last seen, well after the last stop ended.
+        self.assertEqual(freezes[4]['step'], 'after editor: Down reads the next line')
         part_a = self.out['part_a']
-        self.assertEqual([f['step'] for f in part_a['freezes']], ["tour step 'settings'"] + ['after the tour (exit)'] * 3)
+        self.assertEqual([f['step'] for f in part_a['freezes']], ["tour step 'settings'"] * 2 + ['after the tour (exit)'] * 3)
         self.assertEqual(part_a['first_frame_ms'], 1500)
         self.assertEqual(part_a['window_ms'], 1800)
 

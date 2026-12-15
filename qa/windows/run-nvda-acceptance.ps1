@@ -161,6 +161,12 @@ function ConvertFrom-RoundTrip([string]$Text) {
 }
 function Format-Utc($Time) { if ($null -eq $Time) { return '' }; return $Time.ToUniversalTime().ToString('HH:mm:ss', $Invariant) + 'Z' }
 
+# A freeze warning written in the second $At (the log's resolution) about a frame running for $Ms:
+# the frame began between $At - $Ms and one second later.
+function New-Freeze([datetime]$At, [int]$Ms, [string]$Action, [bool]$Ended) {
+    return [ordered]@{ at = $At; ms = $Ms; action = $Action; ended = $Ended; earliest = $At.AddMilliseconds(-$Ms); latest = $At.AddMilliseconds(1000 - $Ms) }
+}
+
 # RustPy's log ("[2026-12-15T09:59:04Z WARN  rustpy_ui::freeze] ..."): UI freezes, the input frame
 # summaries, slow background tasks and analyses. Its times are UTC, to the second.
 function Get-RustPyTimings([string]$Text) {
@@ -177,15 +183,20 @@ function Get-RustPyTimings([string]$Text) {
         $F = [regex]::Match($Message, '^UI freeze: the UI thread has been busy for (\d+) ms \(last action: (.*?)\)\.')
         if ($F.Success) {
             if ($Busy) { $Freezes.Add($Busy) }
-            $Busy = [ordered]@{ at = $At; ms = [int]$F.Groups[1].Value; action = $F.Groups[2].Value; ended = $false }
+            $Busy = New-Freeze $At ([int]$F.Groups[1].Value) $F.Groups[2].Value $false
             continue
         }
         $F = [regex]::Match($Message, '^UI freeze: a frame took (\d+) ms \(last action: (.*)\)\s*$')
         if ($F.Success) {
-            $Frame = [ordered]@{ at = $At; ms = [int]$F.Groups[1].Value; action = $F.Groups[2].Value; ended = $true }
+            $Frame = New-Freeze $At ([int]$F.Groups[1].Value) $F.Groups[2].Value $true
             # The watchdog warns while the frame still runs; the frame's own warning follows when it
-            # ends. Both describe one freeze, unless the frame was shorter than what the watchdog saw.
+            # ends. Both describe one freeze, unless the frame was shorter than what the watchdog saw;
+            # together they tell more precisely when it began.
             if ($Busy -and ($Frame.ms -lt $Busy.ms -or ($At - $Busy.at).TotalSeconds -gt ($Frame.ms / 1000.0 + 2))) { $Freezes.Add($Busy) }
+            elseif ($Busy -and $Busy.earliest -le $Frame.latest -and $Frame.earliest -le $Busy.latest) {
+                if ($Busy.earliest -gt $Frame.earliest) { $Frame.earliest = $Busy.earliest }
+                if ($Busy.latest -lt $Frame.latest) { $Frame.latest = $Busy.latest }
+            }
             $Busy = $null
             $Freezes.Add($Frame)
             continue
@@ -249,30 +260,26 @@ function Get-TraceSteps([string]$TraceText, [double]$StartUnixMs, [double]$EndUn
     return [ordered]@{ first_frame_ms = $FirstFrameMs; steps = $Steps.ToArray() }
 }
 
-# Part B's steps: each stop from its first key press (a little before, for the log's
-# one-second resolution) to its end.
+# Part B's steps: each stop from its first key press (or its start, without keys) to its end.
 function Get-StopSteps($Stops) {
     $Steps = New-Object System.Collections.Generic.List[object]
     foreach ($S in $Stops) {
         $From = ConvertFrom-RoundTrip "$($S.sent)"; if (-not $From) { $From = ConvertFrom-RoundTrip "$($S.began)" }
         $To = ConvertFrom-RoundTrip "$($S.ended)"
-        if ($From -and $To) { $Steps.Add([ordered]@{ label = "$($S.stop)"; start = $From.ToUniversalTime().AddMilliseconds(-300); end = $To.ToUniversalTime() }) }
+        if ($From -and $To) { $Steps.Add([ordered]@{ label = "$($S.stop)"; start = $From.ToUniversalTime(); end = $To.ToUniversalTime() }) }
     }
     return $Steps.ToArray()
 }
 
-# The step during which a freeze began. The log gives the second in which the warning was
-# written; the freeze began its duration before that.
+# The step that was running when a freeze began: the last one to start before the latest time
+# the freeze can have begun (a frame that freezes handles input sent before it). When the freeze
+# began only after that step had ended, "after" it.
 function Find-Step($Freeze, $Steps) {
-    $Began = $Freeze.at.AddMilliseconds(500 - $Freeze.ms)
-    $Nearest = $null; $Distance = [double]::MaxValue
-    foreach ($S in $Steps) {
-        if ($Began -ge $S.start -and $Began -le $S.end) { return "$($S.label)" }
-        $D = [math]::Min([math]::Abs(($Began - $S.start).TotalSeconds), [math]::Abs(($Began - $S.end).TotalSeconds))
-        if ($D -lt $Distance) { $Distance = $D; $Nearest = $S }
-    }
-    if ($Nearest -and $Distance -le 3) { return "near $($Nearest.label)" }
-    return 'between script steps'
+    $Running = $null
+    foreach ($S in $Steps) { if ($S.start -le $Freeze.latest -and (-not $Running -or $S.start -ge $Running.start)) { $Running = $S } }
+    if (-not $Running) { return 'before the first script step' }
+    if ($Freeze.earliest -gt $Running.end.AddSeconds(1)) { return "after $($Running.label)" }
+    return "$($Running.label)"
 }
 function Format-Freeze($Freeze) {
     $Kind = if ($Freeze.ended) { '' } else { ' (UI thread still busy when last seen)' }

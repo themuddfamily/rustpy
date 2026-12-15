@@ -109,7 +109,7 @@ class DialogEvaluation(unittest.TestCase):
 
     def test_a_freeze_warning_fails_with_its_step(self):
         rows, run = dialog_trace()
-        # Began about 12.5 - 1.9 = 10.6 s after the epoch: the settings-search step (9..13 s).
+        # Began by 10.776 s after the epoch: the settings-search step (9..13 s).
         run["freeze_warnings"] = freeze_warnings(LOG)
         result, checks = self.checks(rows, run)
         self.assertEqual(result["status"], "fail")
@@ -139,7 +139,9 @@ class FreezeLog(unittest.TestCase):
     def test_watchdog_and_frame_warnings_are_one_freeze(self):
         found = freeze_warnings(LOG)
         self.assertEqual([(f["ms"], f["ended"]) for f in found], [(1903, True), (1001, False)])
-        self.assertAlmostEqual(found[0]["began_epoch_s"], EPOCH+12.5-1.903)
+        # The frame's warning says it began in 10.097..11.097, the watchdog's in 9.776..10.776.
+        self.assertAlmostEqual(found[0]["earliest_epoch_s"], EPOCH+12-1.903)
+        self.assertAlmostEqual(found[0]["latest_epoch_s"], EPOCH+12-1.224)
 
     def test_a_shorter_frame_after_a_watchdog_warning_is_another_freeze(self):
         log = ("[2026-01-10T10:00:16Z WARN  rustpy_ui::freeze] UI freeze: the UI thread has been busy for 1244 ms (last action: typing). Background tasks: [].\n"
