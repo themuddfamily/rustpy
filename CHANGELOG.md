@@ -109,6 +109,14 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   UI frame, the gutter's navigation markers no longer start work for each step of opening
   a project, and Django metadata is computed again only when the files its set-up loaded
   change.
+- **Performance:** opening the Terminal or the Python Console no longer starts its process
+  in the frame: the tab appears at once as "Starting…", text typed meanwhile is sent once
+  the shell or interpreter is ready, and a failed start shows its error in the tab. The
+  console redraws when output arrives instead of every 60 ms.
+- **Performance:** the first code-completion popup and the first key press after opening a
+  file no longer pause while completion and the spelling dictionary initialise; both are
+  prepared in the background. Search Everywhere no longer reparses unchanged unsaved
+  editors each time it opens.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
