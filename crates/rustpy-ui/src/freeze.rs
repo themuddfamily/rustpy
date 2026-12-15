@@ -48,7 +48,52 @@ struct Shared {
     last_action: Mutex<String>,
     finished: Mutex<Option<Freeze>>,
     stats: Mutex<FrameStats>,
+    cadence: Mutex<Cadence>,
     watchdog: AtomicBool,
+}
+
+/// When frames start around user input, for the debug log: a screen reader
+/// hears a change only once a frame has published it, so the gaps between
+/// frames after a key press matter as much as the frames' own time.
+#[derive(Default)]
+struct Cadence {
+    last_start: Option<Instant>,
+    input_at: Option<Instant>,
+}
+
+impl Cadence {
+    /// How long after an input frame frames are logged.
+    const WINDOW: Duration = Duration::from_millis(1500);
+
+    /// The log line for a frame that started at `started`, if it is the
+    /// input frame or follows one within [`Self::WINDOW`].
+    fn record(
+        &mut self,
+        started: Instant,
+        ui: Duration,
+        had_input: bool,
+        previous_cpu: Option<f32>,
+    ) -> Option<String> {
+        let gap = self
+            .last_start
+            .map(|last| started.saturating_duration_since(last));
+        self.last_start = Some(started);
+        if had_input {
+            self.input_at = Some(started);
+        }
+        let since_input = started.saturating_duration_since(self.input_at?);
+        if since_input > Self::WINDOW {
+            return None;
+        }
+        let gap = gap.map_or("-".to_owned(), |gap| gap.as_millis().to_string());
+        let cpu = previous_cpu.map_or("-".to_owned(), |cpu| format!("{:.1}", cpu * 1000.0));
+        Some(format!(
+            "frame cadence: {}{} ms after input, {gap} ms since the previous frame, ui {} ms, previous frame cpu {cpu} ms",
+            if had_input { "input frame, " } else { "" },
+            since_input.as_millis(),
+            ui.as_millis(),
+        ))
+    }
 }
 
 /// Frame times of frames that handled input, summarized every few seconds.
@@ -108,6 +153,7 @@ impl FreezeDetector {
                 last_action: Mutex::new(String::new()),
                 finished: Mutex::new(None),
                 stats: Mutex::new(FrameStats::default()),
+                cadence: Mutex::new(Cadence::default()),
                 watchdog: AtomicBool::new(false),
             }),
         }
@@ -151,6 +197,7 @@ impl FreezeDetector {
             detector: self.clone(),
             started: Instant::now(),
             had_input: false,
+            previous_cpu: None,
         }
     }
 
@@ -168,11 +215,25 @@ impl FreezeDetector {
         self.shared.finished.lock().take()
     }
 
-    fn end_frame(&self, started: Instant, had_input: bool) -> Option<Freeze> {
+    fn end_frame(
+        &self,
+        started: Instant,
+        had_input: bool,
+        previous_cpu: Option<f32>,
+    ) -> Option<Freeze> {
         let s = &self.shared;
         s.frame_start.store(0, Ordering::Release);
         let duration = started.elapsed();
         crate::performance_trace::frame(duration, had_input);
+        if log::log_enabled!(log::Level::Debug) {
+            let line = s
+                .cadence
+                .lock()
+                .record(started, duration, had_input, previous_cpu);
+            if let Some(line) = line {
+                log::debug!("{line}");
+            }
+        }
         if had_input {
             if let Some(summary) = s.stats.lock().record(
                 duration.as_millis().min(u32::MAX as u128) as u32,
@@ -228,9 +289,16 @@ pub struct FrameGuard {
     detector: FreezeDetector,
     started: Instant,
     had_input: bool,
+    previous_cpu: Option<f32>,
 }
 
 impl FrameGuard {
+    /// The integration's CPU time of the previous frame in seconds, painting
+    /// included (eframe's `Frame::info().cpu_usage`), for the debug log.
+    pub fn set_previous_cpu(&mut self, seconds: Option<f32>) {
+        self.previous_cpu = seconds;
+    }
+
     /// The frame handled user input (its time counts towards the latency summary).
     pub fn set_had_input(&mut self, had_input: bool) {
         self.had_input = had_input;
@@ -239,7 +307,8 @@ impl FrameGuard {
 
 impl Drop for FrameGuard {
     fn drop(&mut self) {
-        self.detector.end_frame(self.started, self.had_input);
+        self.detector
+            .end_frame(self.started, self.had_input, self.previous_cpu);
     }
 }
 
@@ -378,6 +447,27 @@ mod tests {
                 action: "none".into()
             }),
             "The IDE was unresponsive for 3.0 s."
+        );
+    }
+
+    #[test]
+    fn cadence_logs_the_frames_around_input_only() {
+        let mut cadence = Cadence::default();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(cadence.record(t0, ms(1), false, None), None, "no input yet");
+        assert_eq!(
+            cadence.record(t0 + ms(900), ms(3), true, Some(0.012)).as_deref(),
+            Some("frame cadence: input frame, 0 ms after input, 900 ms since the previous frame, ui 3 ms, previous frame cpu 12.0 ms")
+        );
+        assert_eq!(
+            cadence.record(t0 + ms(940), ms(2), false, None).as_deref(),
+            Some("frame cadence: 40 ms after input, 40 ms since the previous frame, ui 2 ms, previous frame cpu - ms")
+        );
+        assert_eq!(
+            cadence.record(t0 + ms(3000), ms(2), false, None),
+            None,
+            "long after the input"
         );
     }
 
