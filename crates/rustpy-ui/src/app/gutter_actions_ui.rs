@@ -22,7 +22,9 @@ impl Runtime {
                 r.stamp.document == state.doc.identity()
                     && r.stamp.version == state.doc.version()
                     && state.path.as_ref() == Some(&r.stamp.path)
-                    && r.stamp.source.as_ref() == state.doc.text()
+                    // Compared chunk by chunk: drawn every frame, and copying
+                    // the document was the largest allocation of a frame.
+                    && state.doc.rope() == r.stamp.source.as_ref()
                     && r.analysis.revision_excluding(&r.stamp.path) == r.stamp.semantic_revision
             })
             .map_or(&[], |_| self.markers.as_slice())
