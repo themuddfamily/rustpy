@@ -7,8 +7,8 @@
 //! next check (a `git` process is killed). This module starts them and picks
 //! up their results once per frame:
 //!
-//! - project indexing: the symbol index behind Go to Symbol and the project
-//!   symbols of "Add import" quick fixes ("Indexing" in the status bar);
+//! - the project symbols of "Add import" quick fixes, with their module
+//!   names, derived from the project's symbol index (`crate::symbol_index`);
 //! - Find Usages;
 //! - `git push`, `fetch` and `pull`, one at a time per repository (the Git
 //!   tool window and the Branches popup wait for them too);
@@ -39,9 +39,6 @@ use crate::search_ui::Symbol;
 pub(super) const LARGE_FILE_GATE_BYTES: u64 = 20 * 1024 * 1024;
 /// Files larger than this open read-only.
 pub(super) const READ_ONLY_FILE_BYTES: u64 = 100 * 1024 * 1024;
-
-/// Task keys: a newer task of the same kind replaces the running one.
-const INDEX_TASK: &str = "project-index";
 
 /// How long the freeze notice stays up (seconds).
 const FREEZE_NOTICE_SECS: f64 = 20.0;
@@ -134,20 +131,12 @@ struct UsagesJob {
     handle: TaskHandle<Vec<rustpy_search::usages::results::Hit>>,
 }
 
-/// The project index: Go to Symbol's symbols and `(name, module)` pairs.
-type IndexResult = (Arc<Vec<Symbol>>, Vec<(String, String)>);
-
-struct IndexJob {
-    root: PathBuf,
-    /// The analysis database the module names are computed with.
-    db: Weak<Analysis>,
-    handle: TaskHandle<IndexResult>,
-}
-
-/// Module names of the symbols for a new analysis database (another interpreter).
+/// The "Add import" symbols `(name, module)` of a project index, with module
+/// names from an analysis database (they follow its source roots).
 struct RemapJob {
     root: PathBuf,
     db: Weak<Analysis>,
+    index: Weak<rustpy_index::SymbolIndex>,
     handle: TaskHandle<Vec<(String, String)>>,
 }
 
@@ -212,13 +201,12 @@ pub(super) struct BackgroundState {
     pub project_symbols: Arc<Vec<(String, String)>>,
     /// The analysis database `project_symbols`' module names come from.
     symbols_db: Weak<Analysis>,
-    /// Module-level project symbols `(name, detail, path, line)` the module names were computed from.
-    index_symbols: Arc<Vec<(String, String, PathBuf, usize)>>,
+    /// The project index `project_symbols` were taken from.
+    symbols_index: Weak<rustpy_index::SymbolIndex>,
     /// The Background Tasks popup is open.
     pub tasks_popup: bool,
     pub(super) external_formatter: Option<super::formatter_tools::Job>,
     pub(super) reformat: Option<super::reformat_workflows::Job>,
-    index: Option<IndexJob>,
     remap: Option<RemapJob>,
     usages: Option<UsagesJob>,
     git: Vec<GitJob>,
@@ -237,6 +225,9 @@ pub(super) struct BackgroundState {
     /// The last freeze, and when it was reported (`ctx` time).
     freeze_notice: Option<(Freeze, f64)>,
     waker_installed: bool,
+    /// Replaced analysis databases, freed on a background thread once
+    /// nothing else holds them (see [`BackgroundState::retire_analysis`]).
+    retired_analyses: Vec<Arc<Analysis>>,
 }
 
 impl Default for BackgroundState {
@@ -248,11 +239,10 @@ impl Default for BackgroundState {
             run_lines: None,
             project_symbols: Arc::default(),
             symbols_db: Weak::new(),
-            index_symbols: Arc::default(),
+            symbols_index: Weak::new(),
             tasks_popup: false,
             external_formatter: None,
             reformat: None,
-            index: None,
             remap: None,
             usages: None,
             git: Vec::new(),
@@ -267,8 +257,63 @@ impl Default for BackgroundState {
             ),
             freeze_notice: None,
             waker_installed: false,
+            retired_analyses: Vec::new(),
         }
     }
+}
+
+impl BackgroundState {
+    /// Takes a replaced analysis database (another interpreter, Invalidate
+    /// Caches): it is freed on a background thread once the editors' jobs,
+    /// gutter requests and snapshots holding it let go. Freeing one that has
+    /// parsed the files its analyses reached took one start-up frame over
+    /// 100 ms on the UI thread (the gutter's last request held it).
+    pub(super) fn retire_analysis(&mut self, analysis: Arc<Analysis>) {
+        self.retired_analyses.push(analysis);
+    }
+
+    /// Frees the retired databases nothing else holds, off the UI thread.
+    fn free_retired_analyses(&mut self) {
+        if self.retired_analyses.is_empty() {
+            return;
+        }
+        let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired_analyses)
+            .into_iter()
+            .partition(|analysis| Arc::strong_count(analysis) == 1);
+        self.retired_analyses = keep;
+        if !free.is_empty() {
+            // Should no thread start, they are freed here.
+            let _ = std::thread::Builder::new()
+                .name("rustpy-analysis-free".into())
+                .spawn(move || {
+                    drop(free);
+                    rustpy_core::memory::release_free_memory();
+                });
+        }
+    }
+
+    /// Whether the project's import symbols are being computed (tests).
+    #[cfg(test)]
+    pub(super) fn project_index_running(&self) -> bool {
+        self.remap.is_some()
+    }
+}
+
+/// What "Add import" offers from project modules: the module-level classes,
+/// functions, variables and constants of the project index's Python files.
+fn import_symbols(index: &rustpy_index::SymbolIndex) -> Vec<Symbol> {
+    use rustpy_index::SymbolKind;
+    index
+        .top_level_declarations(&[
+            SymbolKind::Class,
+            SymbolKind::Function,
+            SymbolKind::Variable,
+            SymbolKind::Constant,
+        ])
+        .into_iter()
+        .filter(|d| d.path.extension().is_some_and(|e| e == "py"))
+        .map(|d| (d.name, d.detail, d.path, d.line as usize))
+        .collect()
 }
 
 /// `(name, module)` for each symbol whose file has a module name in `db`.
@@ -349,6 +394,7 @@ impl IdeApp {
         if self.poll_analysis() {
             ctx.request_repaint();
         }
+        self.bg.free_retired_analyses();
         self.poll_deferred_intentions();
         if self.poll_index() {
             // An open Search Everywhere popup grows to the new list next frame.
@@ -363,7 +409,7 @@ impl IdeApp {
         self.poll_reloads();
         self.poll_project_problems();
         self.git_panel.busy = self.git_busy();
-        if self.bg.index.is_some()
+        if self.bg.remap.is_some()
             || self.bg.usages.is_some()
             || !self.bg.git.is_empty()
             || self.bg.analysis.has_job()
@@ -473,47 +519,14 @@ impl IdeApp {
 
     // ----- project index ---------------------------------------------------
 
-    /// (Re)builds the project index in the background ("Indexing" in the
-    /// status bar); a build already running for this project is kept.
-    pub(super) fn start_indexing(&mut self) {
-        let Some(p) = &self.project else { return };
-        if self.bg.index.as_ref().is_some_and(|j| {
-            j.root == p.root
-                && Weak::ptr_eq(&j.db, &Arc::downgrade(&p.analysis))
-                && !j.handle.is_cancelled()
-        }) {
-            return;
-        }
-        let (root, analysis) = (p.root.clone(), p.analysis.clone());
-        let db = Arc::downgrade(&analysis);
-        let scan_root = root.clone();
-        let handle = TaskManager::global()
-            .task("Indexing")
-            .exclusive(INDEX_TASK)
-            .spawn(move |progress| {
-                progress.set_text("Indexing project files");
-                let symbols = crate::search_ui::scan_symbols_with_progress(&scan_root, progress);
-                progress.check()?;
-                progress.set_indeterminate();
-                progress.set_details("Resolving module names…");
-                let modules = module_symbols(&analysis, &symbols, progress)?;
-                Ok((Arc::new(symbols), modules))
-            });
-        self.bg.index = Some(IndexJob { root, db, handle });
-    }
-
-    /// Rebuilds the project index from scratch (Invalidate Caches).
+    /// Recomputes the "Add import" symbols from the project index (Invalidate Caches).
     pub(super) fn reindex(&mut self) {
-        if let Some(job) = self.bg.index.take() {
-            job.handle.cancel();
-        }
         if let Some(job) = self.bg.remap.take() {
             job.handle.cancel();
         }
         self.bg.project_symbols = Arc::default();
-        self.bg.index_symbols = Arc::default();
+        self.bg.symbols_index = Weak::new();
         self.bg.symbols_db = Weak::new();
-        self.start_indexing();
     }
 
     /// Folders marked *Excluded* in the Project view: project-wide searches skip them.
@@ -524,73 +537,66 @@ impl IdeApp {
             .unwrap_or_default()
     }
 
-    /// Picks up a finished index; true when the symbols changed.
+    /// Keeps the "Add import" symbols those of the current project index and
+    /// analysis database (computed on a worker: module names come from the
+    /// database's resolver); true when they changed.
     fn poll_index(&mut self) -> bool {
         let mut updated = false;
-        if let Some(result) = self.bg.index.as_mut().and_then(|j| j.handle.try_result()) {
-            let job = self.bg.index.take().expect("polled job");
-            match result {
-                Ok((symbols, modules))
-                    if self.project.as_ref().is_some_and(|p| {
-                        p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
-                    }) =>
-                {
-                    log::info!(
-                        "project index: {} symbols in {} ms",
-                        symbols.len(),
-                        job.handle.elapsed().as_millis()
-                    );
-                    self.bg.index_symbols = symbols;
-                    self.bg.project_symbols = Arc::new(modules);
-                    self.bg.symbols_db = job.db;
-                    updated = true;
-                }
-                Ok(_) | Err(TaskError::Cancelled) => {}
-                Err(TaskError::Failed(e))
-                    if self.project.as_ref().is_some_and(|p| {
-                        p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
-                    }) =>
-                {
-                    self.set_status(format!("Indexing failed: {e}"))
-                }
-                Err(TaskError::Failed(_)) => {}
-            }
-        }
+        let index = self.everywhere.index.project.clone();
         if let Some(result) = self.bg.remap.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.remap.take().expect("polled job");
-            if self.project.as_ref().is_some_and(|p| {
-                p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
-            }) {
-                if let Ok(modules) = result {
-                    self.bg.project_symbols = Arc::new(modules);
-                    self.bg.symbols_db = job.db;
-                    updated = true;
-                }
+            let current = self.project.as_ref().is_some_and(|p| {
+                p.root == job.root
+                    && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))
+                    && index
+                        .as_ref()
+                        .is_some_and(|i| Weak::ptr_eq(&job.index, &Arc::downgrade(i)))
+            });
+            if let (true, Ok(modules)) = (current, result) {
+                log::debug!(
+                    "import symbols: {} in {} ms",
+                    modules.len(),
+                    job.handle.elapsed().as_millis()
+                );
+                self.bg.project_symbols = Arc::new(modules);
+                self.bg.symbols_db = job.db;
+                self.bg.symbols_index = job.index;
+                updated = true;
             }
         }
-        // Another analysis database (interpreter or source roots changed):
-        // module names may differ, recompute them from the index.
-        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else {
+        let (Some(project), Some(index)) = (self.project.as_ref(), index) else {
             return updated;
         };
-        let current = Arc::downgrade(&analysis);
-        if self.bg.index.is_none()
-            && self.bg.remap.is_none()
-            && !self.bg.index_symbols.is_empty()
-            && !Weak::ptr_eq(&self.bg.symbols_db, &current)
+        let (analysis, root) = (project.analysis.clone(), project.root.clone());
+        let (db, weak_index) = (Arc::downgrade(&analysis), Arc::downgrade(&index));
+        let derived = |d: &Weak<Analysis>, i: &Weak<rustpy_index::SymbolIndex>| {
+            Weak::ptr_eq(d, &db) && Weak::ptr_eq(i, &weak_index)
+        };
+        if derived(&self.bg.symbols_db, &self.bg.symbols_index)
+            || self
+                .bg
+                .remap
+                .as_ref()
+                .is_some_and(|j| j.root == root && derived(&j.db, &j.index))
         {
-            let symbols = self.bg.index_symbols.clone();
-            let handle = TaskManager::global()
-                .task("Updating symbol index")
-                .hidden()
-                .spawn(move |progress| Ok(module_symbols(&analysis, &symbols, progress)?));
-            let root = self.project.as_ref().unwrap().root.clone();
-            self.bg.remap = Some(RemapJob {
-                root,
-                db: current,
-                handle,
-            });
+            return updated;
         }
+        if let Some(job) = self.bg.remap.take() {
+            job.handle.cancel();
+        }
+        let handle = TaskManager::global()
+            .task("Updating symbol index")
+            .hidden()
+            .spawn(move |progress| {
+                let symbols = import_symbols(&index);
+                Ok(module_symbols(&analysis, &symbols, progress)?)
+            });
+        self.bg.remap = Some(RemapJob {
+            root,
+            db,
+            index: weak_index,
+            handle,
+        });
         updated
     }
 
@@ -629,14 +635,10 @@ impl IdeApp {
         self.stop_svg_previews();
         self.cancel_directory_comparisons();
         self.cancel_native_skeletons();
-        for job in [
-            self.bg.index.take().map(|j| j.handle.token().clone()),
-            self.bg.remap.take().map(|j| j.handle.token().clone()),
-            {
-                self.usage_ui.searching = false;
-                self.bg.usages.take().map(|j| j.handle.token().clone())
-            },
-        ]
+        for job in [self.bg.remap.take().map(|j| j.handle.token().clone()), {
+            self.usage_ui.searching = false;
+            self.bg.usages.take().map(|j| j.handle.token().clone())
+        }]
         .into_iter()
         .flatten()
         {
@@ -658,7 +660,7 @@ impl IdeApp {
         self.bg.problems.clear();
         self.bg.project_symbols = Arc::default();
         self.bg.symbols_db = Weak::new();
-        self.bg.index_symbols = Arc::default();
+        self.bg.symbols_index = Weak::new();
     }
 
     // ----- Find Usages -----------------------------------------------------
@@ -675,7 +677,8 @@ impl IdeApp {
         if let Some(old) = self.bg.usages.take() {
             old.handle.cancel();
         }
-        let project_scope = self.project_scope();
+        // The project's files come from the file list (no walk while it is current).
+        let project_files = self.worker_files();
         let excluded = self.excluded_dirs();
         let origin = file.clone();
         let db = Arc::downgrade(&analysis);
@@ -718,13 +721,8 @@ impl IdeApp {
                     {
                         vec![file.path.clone()]
                     } else {
-                        project_scope
-                            .as_ref()
-                            .map(|scope| {
-                                rustpy_project::files::project_files_in_with_cancel(scope, &|| {
-                                    progress.is_cancelled()
-                                })
-                            })
+                        project_files
+                            .map(|files| files.list().as_ref().clone())
                             .unwrap_or_default()
                     }
                 }
@@ -1681,7 +1679,7 @@ mod tests {
         }
     }
     #[test]
-    fn reindex_drops_finished_legacy_jobs_and_cached_symbols() {
+    fn reindex_drops_finished_remap_jobs_and_cached_symbols() {
         let manager = TaskManager::new();
         let analysis = Arc::new(Analysis::for_project(Path::new("/old-project")));
         let mut app = IdeApp::new(Settings::default(), None);
@@ -1689,57 +1687,29 @@ mod tests {
             .task("old remap")
             .spawn(|_| Ok(vec![("old".into(), "old_module".into())]));
         wait_for_finished(&manager, &remap);
-        let index = manager.task("old index").spawn(|_| {
-            Ok((
-                Arc::new(vec![(
-                    "old".into(),
-                    "detail".into(),
-                    PathBuf::from("/old-project/m.py"),
-                    1,
-                )]),
-                vec![("old".into(), "old_module".into())],
-            ))
-        });
-        wait_for_finished(&manager, &index);
         let remap_token = remap.token().clone();
-        let index_token = index.token().clone();
         app.bg.remap = Some(RemapJob {
             root: PathBuf::from("/old-project"),
             db: Arc::downgrade(&analysis),
+            index: Weak::new(),
             handle: remap,
         });
-        app.bg.index = Some(IndexJob {
-            root: PathBuf::from("/old-project"),
-            db: Arc::downgrade(&analysis),
-            handle: index,
-        });
-        app.bg.index_symbols = Arc::new(vec![(
-            "old".into(),
-            "detail".into(),
-            PathBuf::from("/old-project/m.py"),
-            1,
-        )]);
         app.bg.project_symbols = Arc::new(vec![("old".into(), "old_module".into())]);
         app.bg.symbols_db = Arc::downgrade(&analysis);
         app.reindex();
-        assert!(remap_token.is_cancelled() && index_token.is_cancelled());
+        assert!(remap_token.is_cancelled());
         assert!(!app.poll_index());
-        assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
+        assert!(app.bg.project_symbols.is_empty());
         assert!(app.bg.symbols_db.upgrade().is_none());
     }
-    #[test]
-    fn legacy_index_and_remap_reject_results_from_replaced_analysis_same_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
-        let manager = TaskManager::new();
-        let old = Arc::new(Analysis::for_project(&root));
-        let current = Arc::new(Analysis::for_project(&root));
+
+    fn project_app(root: &Path, analysis: Arc<Analysis>) -> IdeApp {
         let mut app = IdeApp::new(Settings::default(), None);
         app.project = Some(Project {
-            root: root.clone(),
-            tree: ProjectTree::new(root.clone()),
-            analysis: current,
-            run_configs: RunConfigStore::load(&root),
+            root: root.to_path_buf(),
+            tree: ProjectTree::new(root.to_path_buf()),
+            analysis,
+            run_configs: RunConfigStore::load(root),
             interpreters: Vec::new(),
             interpreter: None,
             interpreter_rx: None,
@@ -1747,35 +1717,127 @@ mod tests {
             git_refreshed: -100.0,
             git_branch: None,
         });
+        app
+    }
+
+    /// A replaced analysis database is never freed on the UI thread: when the
+    /// last of its other holders (here the test, as the gutter's last request
+    /// was at start-up) lets go, the retired list still holds it, and it is
+    /// freed on a background thread.
+    #[test]
+    fn replaced_analysis_is_freed_off_the_ui_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("main.py"), "class A:\n    pass\n").unwrap();
+        let mut app = project_app(&root, Arc::new(Analysis::for_project(&root)));
+        let old = app.project.as_ref().unwrap().analysis.clone();
+        old.set_file_text(&root.join("main.py"), "class A:\n    pass\n");
+        let weak = Arc::downgrade(&old);
+        app.apply_interpreter_paths();
+        assert!(!Arc::ptr_eq(&old, &app.project.as_ref().unwrap().analysis));
+        app.bg.free_retired_analyses();
+        drop(old);
+        assert!(
+            weak.upgrade().is_some(),
+            "the last reference let go on the UI thread freed the database there"
+        );
+        app.bg.free_retired_analyses();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while weak.upgrade().is_some() {
+            assert!(std::time::Instant::now() < deadline, "never freed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(app.bg.retired_analyses.is_empty());
+    }
+
+    #[test]
+    fn remap_rejects_results_from_replaced_analysis_same_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let manager = TaskManager::new();
+        let old = Arc::new(Analysis::for_project(&root));
+        let current = Arc::new(Analysis::for_project(&root));
+        let mut app = project_app(&root, current);
         let remap = manager
             .task("obsolete remap")
             .spawn(|_| Ok(vec![("obsolete".into(), "old_module".into())]));
         wait_for_finished(&manager, &remap);
-        let index = manager.task("obsolete index").spawn(|_| {
-            Ok((
-                Arc::new(vec![(
-                    "obsolete".into(),
-                    "detail".into(),
-                    PathBuf::from("/old/m.py"),
-                    1,
-                )]),
-                vec![("obsolete".into(), "old_module".into())],
-            ))
-        });
-        wait_for_finished(&manager, &index);
         app.bg.remap = Some(RemapJob {
-            root: root.clone(),
-            db: Arc::downgrade(&old),
-            handle: remap,
-        });
-        app.bg.index = Some(IndexJob {
             root,
             db: Arc::downgrade(&old),
-            handle: index,
+            index: Weak::new(),
+            handle: remap,
         });
         assert!(!app.poll_index());
-        assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty());
+        assert!(app.bg.project_symbols.is_empty());
         assert!(app.bg.symbols_db.upgrade().is_none());
+    }
+
+    /// The "Add import" symbols come from the project's symbol index, the
+    /// same `(name, module)` pairs in the same order as the line scan of every
+    /// file that computed them before (the "Indexing" task), and follow a new
+    /// index and a new analysis database.
+    #[test]
+    fn import_symbols_from_the_index_match_the_line_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for (path, text) in [
+            ("main.py", "import os\nfrom pkg import thing\n\nLIMIT = 3\nvalue = 1\n\n\ndef main():\n    def inner():\n        pass\n\n\nclass App:\n    NAME = 'a'\n\n    def run(self):\n        pass\n\n    class Nested:\n        pass\n\n\nasync def serve():\n    pass\n"),
+            ("pkg/__init__.py", "from .core import Engine\n\nthing = 1\n__all__ = ['Engine', 'thing']\n"),
+            ("pkg/core.py", "class Engine:\n    pass\n\n\ndef _private():\n    pass\n\n\nif True:\n    CONDITIONAL = 1\n"),
+            ("pkg/sub/deep.py", "Alias = int\nx: int = 3\n\n\nclass Deep(Engine):\n    pass\n"),
+            ("stubs/only.pyi", "def stubbed() -> int: ...\n"),
+            ("notes.txt", "class NotPython: pass\n"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let analysis = Arc::new(Analysis::for_project(&root));
+        // What the "Indexing" task computed.
+        let scanned = crate::search_ui::scan_symbols(&root);
+        let expected = module_symbols(&analysis, &scanned, &ProgressReporter::new()).unwrap();
+        assert!(expected.len() > 8, "{expected:?}");
+        // The project index of the same files.
+        let mut indexes = crate::symbol_index::SymbolIndexes::new(rustpy_index::IndexStore::new(
+            dir.path().join(".index"),
+        ));
+        indexes.set_project_root(Some(&root));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while indexes.busy() {
+            assert!(std::time::Instant::now() < deadline);
+            indexes.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        indexes.poll();
+        let mut app = project_app(&root, analysis);
+        app.everywhere.index = indexes.snapshot();
+        assert!(app.everywhere.index.project.is_some());
+        let poll = |app: &mut IdeApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            app.poll_index();
+            while app.bg.project_index_running() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                app.poll_index();
+            }
+        };
+        poll(&mut app);
+        assert_eq!(*app.bg.project_symbols, expected);
+        // Computed once per index and database.
+        assert!(!app.poll_index() && !app.bg.project_index_running());
+        // Another database (source roots changed): module names follow it.
+        let src = Arc::new(Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+            vec![root.join("pkg"), root.clone()],
+            Vec::new(),
+            (3, 12),
+        )));
+        app.project.as_mut().unwrap().analysis = src.clone();
+        poll(&mut app);
+        assert_eq!(
+            *app.bg.project_symbols,
+            module_symbols(&src, &scanned, &ProgressReporter::new()).unwrap()
+        );
     }
 
     #[test]

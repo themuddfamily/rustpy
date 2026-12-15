@@ -57,6 +57,23 @@ type Stamps = Vec<(PathBuf, Option<(std::time::SystemTime, u64)>)>;
 type FixtureCache = HashMap<(PathBuf, PathBuf, PathBuf), (Stamps, Option<Vec<String>>)>;
 static FIXTURES_CACHE: OnceLock<Mutex<FixtureCache>> = OnceLock::new();
 
+/// What a Django catalogue was computed from: the manage script, the
+/// environment it ran with and the stamps of the project files and folders it
+/// loaded (reported by the script: imported modules below the project, the
+/// files of a failure, their folders and the project folder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DjangoInputs {
+    manage: PathBuf,
+    environment: Vec<(String, String)>,
+    stamps: Stamps,
+}
+/// The Django catalogue per project and interpreter, kept while its inputs on
+/// disk are unchanged: Django's set-up imports the whole project and takes
+/// seconds, and an edit in an editor (a new analysis revision) changes none of
+/// them until it is saved.
+type DjangoCache = HashMap<(PathBuf, PathBuf), (DjangoInputs, Catalog)>;
+static DJANGO_CACHE: OnceLock<Mutex<DjangoCache>> = OnceLock::new();
+
 /// Interpreter processes started by [`capture`] (tests assert that repeated
 /// analyses of unchanged sources start none).
 static PROCESSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -222,26 +239,7 @@ pub fn capture(
     };
 
     if django {
-        let mut command = crate::interpreter::interpreter_command(interpreter);
-        command
-            .arg("-c")
-            .arg(DJANGO)
-            .arg(root)
-            .arg(facet.manage(root))
-            .envs(facet.environment(root))
-            .current_dir(root)
-            .env("PYTHONDONTWRITEBYTECODE", "1");
-        if let Ok((out, _)) = run_tool(&mut command, cancel) {
-            if let Some(line) = String::from_utf8_lossy(&out)
-                .lines()
-                .rev()
-                .find_map(|line| line.strip_prefix("RUSTPY_FRAMEWORK:"))
-            {
-                if let Ok(value) = serde_json::from_str(line) {
-                    catalog = value;
-                }
-            }
-        }
+        catalog = django_catalog(root, interpreter, &facet, cancel);
     }
     if file.extension().is_some_and(|extension| extension == "py")
         && !cancel.is_cancelled()
@@ -336,9 +334,89 @@ pub fn capture(
     }
     catalog
 }
+/// The Django catalogue of the project: the cached one while the files it was
+/// computed from are unchanged on disk, else from a run of the interpreter.
+fn django_catalog(
+    root: &Path,
+    interpreter: &Path,
+    facet: &crate::frameworks::Facet,
+    cancel: &CancellationToken,
+) -> Catalog {
+    let manage = facet.manage(root);
+    let environment: Vec<(String, String)> = facet.environment(root).into_iter().collect();
+    let key = (root.to_path_buf(), interpreter.to_path_buf());
+    let cache = DJANGO_CACHE.get_or_init(Default::default);
+    let known = cache
+        .lock()
+        .ok()
+        .and_then(|values| values.get(&key).cloned());
+    if let Some((inputs, catalog)) = known {
+        if inputs.manage == manage
+            && inputs.environment == environment
+            && inputs
+                .stamps
+                .iter()
+                .all(|(path, old)| stamp(path).1 == *old)
+        {
+            return catalog;
+        }
+    }
+    let mut command = crate::interpreter::interpreter_command(interpreter);
+    command
+        .arg("-c")
+        .arg(DJANGO)
+        .arg(root)
+        .arg(&manage)
+        .envs(environment.iter().cloned())
+        .current_dir(root)
+        .env("PYTHONDONTWRITEBYTECODE", "1");
+    let Ok((out, _)) = run_tool(&mut command, cancel) else {
+        return Catalog::default();
+    };
+    let out = String::from_utf8_lossy(&out);
+    let line = |prefix: &str| {
+        out.lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::to_owned)
+    };
+    let catalog: Catalog = line("RUSTPY_FRAMEWORK:")
+        .and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or_default();
+    // Without the list of what it read, the run is not reused.
+    let Some(loaded) = line("RUSTPY_FRAMEWORK_INPUTS:")
+        .and_then(|value| serde_json::from_str::<Vec<PathBuf>>(&value).ok())
+    else {
+        return catalog;
+    };
+    if cancel.is_cancelled() {
+        return catalog;
+    }
+    let mut paths = vec![root.to_path_buf(), manage.clone()];
+    paths.extend(loaded);
+    let inputs = DjangoInputs {
+        manage,
+        environment,
+        stamps: paths.iter().map(|path| stamp(path)).collect(),
+    };
+    if let Ok(mut values) = cache.lock() {
+        if values.len() >= 16 {
+            values.clear();
+        }
+        values.insert(key, (inputs, catalog.clone()));
+    }
+    catalog
+}
+
 const DJANGO: &str = r#"
-import sys,os,json,ast,pathlib,inspect
+import sys,os,json,ast,pathlib,inspect,traceback
 root=pathlib.Path(sys.argv[1]);sys.path.insert(0,str(root))
+inputs=set()
+def note(name):
+ try:
+  path=pathlib.Path(name).resolve();path.relative_to(root.resolve())
+  inputs.add(str(path));inputs.add(str(path.parent))
+ except Exception:pass
 result=dict(django_complete=False,django_templates=False,tags=[],libraries=[],filters=[],urls=[],settings=[],migrations=[],model_issues=[],fixtures=[],fixtures_complete=False)
 try:
  source=pathlib.Path(sys.argv[2]).open(encoding='utf-8').read(262145)
@@ -386,8 +464,12 @@ try:
   result['migrations']=list(changes)[:1024]
  except Exception:pass
  result['django_complete']=True
-except Exception:pass
+except Exception as error:
+ for frame in traceback.extract_tb(error.__traceback__):note(frame.filename)
+ note(getattr(error,'filename',None) or '')
 for key in ['tags','filters','urls','settings']:result[key]=sorted(set(result[key]))[:4096]
+for module in list(sys.modules.values()):note(getattr(module,'__file__',None) or '')
+print('RUSTPY_FRAMEWORK_INPUTS:'+json.dumps(sorted(inputs)[:4096]))
 print('RUSTPY_FRAMEWORK:'+json.dumps(result))
 "#;
 
@@ -496,6 +578,9 @@ pub fn invalidate(root: &Path, interpreter: Option<&Path>) {
     if let Some(Ok(mut values)) = FIXTURES_CACHE.get().map(Mutex::lock) {
         values.retain(|(key_root, key_interpreter, _), _| !retired(key_root, key_interpreter));
     }
+    if let Some(Ok(mut values)) = DJANGO_CACHE.get().map(Mutex::lock) {
+        values.retain(|(key_root, key_interpreter), _| !retired(key_root, key_interpreter));
+    }
     if let Some(cache) = CACHE.get() {
         if let Ok(mut values) = cache.lock() {
             values.retain(|key, _| {
@@ -594,6 +679,10 @@ print('RUSTPY_WEB:'+json.dumps(issues))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that count interpreter processes run one at a time: `capture`
+    /// runs one catalogue at a time and skips others meanwhile.
+    static SERIAL: Mutex<()> = Mutex::new(());
     #[test]
     fn untrusted_or_cancelled_catalogue_never_starts_selected_interpreter() {
         let token = CancellationToken::new();
@@ -630,6 +719,7 @@ mod tests {
             eprintln!("skipped: no /usr/bin/python3");
             return;
         }
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let main = root.join("main.py");
@@ -663,5 +753,57 @@ mod tests {
         // Installing packages retires what was listed.
         invalidate(&root, Some(python));
         assert_eq!(analyse(8, &main), 1);
+    }
+
+    /// Django's set-up imports the project and takes seconds: an analysis
+    /// revision (an edit not saved yet) reuses its catalogue, a change on disk
+    /// to a file it loaded or a folder of one (a file added) runs it again.
+    #[cfg(unix)]
+    #[test]
+    fn django_metadata_runs_again_only_when_the_files_it_loaded_change() {
+        let python = Path::new("/usr/bin/python3");
+        if !python.is_file() {
+            eprintln!("skipped: no /usr/bin/python3");
+            return;
+        }
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        // A stand-in for Django whose set-up imports the project's models.
+        for (path, text) in [
+            (
+                "manage.py",
+                "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'site.settings')\n",
+            ),
+            (
+                "django/__init__.py",
+                "def setup():\n    import shop.models\n",
+            ),
+            ("shop/__init__.py", ""),
+            ("shop/models.py", "class Order:\n    pass\n"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let main = root.join("main.py");
+        std::fs::write(&main, "x = 1\n").unwrap();
+        let token = CancellationToken::new();
+        let analyse = |revision| {
+            let before = process_count();
+            capture(&root, python, revision, &main, true, &token);
+            process_count() - before
+        };
+        assert_eq!(analyse(1), 2, "the distributions and Django's metadata");
+        assert_eq!(analyse(2), 0, "a new revision reuses Django's metadata");
+        assert_eq!(analyse(3), 0);
+        std::fs::write(root.join("shop/models.py"), "class Order:\n    total = 0\n").unwrap();
+        assert_eq!(analyse(4), 1, "a loaded module changed on disk");
+        assert_eq!(analyse(5), 0);
+        std::fs::write(root.join("shop/views.py"), "").unwrap();
+        assert_eq!(analyse(6), 1, "a file was added next to a loaded module");
+        assert_eq!(analyse(7), 0);
+        invalidate(&root, Some(python));
+        assert_eq!(analyse(8), 2, "installing packages retires both");
     }
 }

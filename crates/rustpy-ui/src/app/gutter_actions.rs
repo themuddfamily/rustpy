@@ -31,6 +31,11 @@ impl Request {
         self.analysis.revision_excluding(&self.stamp.path) == self.stamp.semantic_revision
     }
 }
+#[cfg(test)]
+thread_local! {
+    /// Gutter navigation workers started from this thread (tests).
+    pub(super) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Marker {
     pub offset: TextSize,
@@ -77,6 +82,16 @@ impl Scheduler {
             }
         }
         self.published = None;
+        // Known without a worker: a project still being listed (each step of
+        // which changes the stamp at start-up), or one too large to search.
+        if request.stamp.unavailable() {
+            if let Some(job) = &self.job {
+                job.handle.cancel();
+            }
+            self.queued = None;
+            self.published = Some((request, Markers::Unavailable));
+            return Markers::Unavailable;
+        }
         if self
             .job
             .as_ref()
@@ -100,6 +115,8 @@ impl Scheduler {
             return;
         };
         let worker = request.clone();
+        #[cfg(test)]
+        RUNS.with(|runs| runs.set(runs.get() + 1));
         let handle = TaskManager::global()
             .task("Gutter navigation")
             .hidden()
@@ -144,15 +161,19 @@ impl Scheduler {
     }
 }
 
+impl Stamp {
+    /// Whether no markers can be computed for this stamp: the project's file
+    /// list is not complete or not trusted, or the file or project is too
+    /// large to search.
+    fn unavailable(&self) -> bool {
+        !self.trusted || !self.complete || self.source.len() > 1024 * 1024 || self.files.len() > 256
+    }
+}
+
 fn compute(request: &Request, progress: &ProgressReporter) -> Result<Markers, TaskError> {
     progress.check()?;
     let s = &request.stamp;
-    if !s.trusted
-        || !s.complete
-        || s.source.len() > 1024 * 1024
-        || s.files.len() > 256
-        || !request.current()
-    {
+    if s.unavailable() || !request.current() {
         return Ok(Markers::Unavailable);
     }
     let mut paths = s.files.to_vec();
