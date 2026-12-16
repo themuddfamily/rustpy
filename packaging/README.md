@@ -310,8 +310,7 @@ The Store build is a full-trust desktop package (`runFullTrust`, entry point
 `packaging/linux/rustpy.svg` by `msix/generate-assets.py` (only unqualified sizes; scale
 and `targetsize` variants would need a `resources.pri` from makepri.exe).
 
-**Identity placeholders.** `packaging/windows/msix/identity.env` holds placeholder values
-until the Partner Center account exists. After reserving the app name, copy them from
+**Identity.** `packaging/windows/msix/identity.env` holds the product identity from
 Partner Center › the app › *Product management › Product identity*:
 
 | identity.env | Manifest | Partner Center field |

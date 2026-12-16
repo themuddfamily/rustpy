@@ -99,8 +99,9 @@ terminal-profile, framework and certificate checks run against the real thing.
 `.github/workflows/release.yml` is dispatched by hand: its default builds and tests native
 Windows x64 and ARM64 packages and the Linux x86_64 and aarch64 packages (`linux`, which can
 be switched off). The Snap and the Flatpak (`sandbox_packages`), the macOS disk image
-(`macos`) and publication are opt-in inputs. The Microsoft Store (MSIX)
-steps stay disabled until the package identity is real.
+(`macos`) and publication are opt-in inputs. The Microsoft Store package (an unsigned
+`.msixbundle` with the Partner Center identity) is kept as the `msixbundle` artifact of the
+run; it is not a release asset.
 
 A dry run of the release workflow on 2026-12-12
 ([Windows and Linux](https://github.com/themuddfamily/rustpy/actions/runs/48971473511),
@@ -222,8 +223,9 @@ Known and not fixed:
   new accessible names are in English only.
 - **Snap**: built and install-tested on hosted runners (x86_64 and aarch64, command line
   only); not published to the Snap Store.
-- **Microsoft Store**: the MSIX package is sideload-tested; a Store submission needs a Partner
-  Center identity.
+- **Microsoft Store**: the MSIX package is sideload-tested and carries the Partner Center
+  identity; it has not been submitted, and the app has not been tried as an installed Store
+  package (its settings folder, starting Python and the terminal inside the package).
 - **Frameworks**: Pyramid, web2py, Mako and Chameleon are covered by automated tests only;
   Google App Engine deployment is not checked.
 - **Notebooks**: Docker-hosted kernels are not a verified transport.
@@ -238,8 +240,8 @@ Known and not fixed:
 
 ## Packaging placeholders to fill in
 
-- The MSIX manifest uses a placeholder package identity
-  (`packaging/windows/msix/identity.env`) until a Partner Center product exists.
+- The MSIX manifest carries the Partner Center product identity
+  (`packaging/windows/msix/identity.env`); nothing has been submitted to the Store yet.
 - Signing and notarisation credentials are not part of the repository.
 
 ## Where things are

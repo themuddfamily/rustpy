@@ -1,8 +1,8 @@
 name: Release builds
 # Manual release workflow: Windows and Linux packages by default; the Snap, the macOS disk
 # image and publishing a GitHub release are opt-in inputs.
-# The Microsoft Store (MSIX) steps stay disabled until the package identity in
-# packaging/windows/msix/identity.env is replaced with real Partner Center values.
+# The Microsoft Store package (an unsigned .msixbundle) is kept as a workflow artifact for
+# upload to Partner Center; it is not a release asset.
 on:
   workflow_dispatch:
     inputs:
@@ -400,15 +400,13 @@ jobs:
           path: ${{ env.RUSTPY_PACKAGE_ACCEPTANCE_DIR }}
           retention-days: 7
           if-no-files-found: error
-      # Microsoft Store package: unsigned (the Store signs it), identity placeholders from
-      # packaging/windows/msix/identity.env unless the RUSTPY_MSIX_* variables are set
-      # from the Partner Center product identity. makeappx comes with the runner's SDK.
+      # Microsoft Store package: unsigned (the Store signs it), with the Partner Center
+      # product identity from packaging/windows/msix/identity.env. makeappx comes with the
+      # runner's SDK.
       - name: MSIX package (Microsoft Store)
-        if: ${{ false }}
         shell: pwsh
         run: packaging/windows/build-msix.ps1 -Target '${{ matrix.target }}' -NoBuild
       - uses: actions/upload-artifact@v7
-        if: ${{ false }}
         with:
           name: msix-${{ matrix.target }}
           path: |
@@ -416,7 +414,6 @@ jobs:
             target/msix/*-native-licenses.zip
           if-no-files-found: error
   msix-bundle:
-    if: ${{ false }}
     needs: package
     runs-on: windows-2025
     steps:
