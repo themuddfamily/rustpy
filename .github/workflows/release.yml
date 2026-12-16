@@ -405,13 +405,14 @@ jobs:
       # runner's SDK.
       - name: MSIX package (Microsoft Store)
         shell: pwsh
-        run: packaging/windows/build-msix.ps1 -Target '${{ matrix.target }}' -NoBuild
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $arch = if ('${{ matrix.target }}' -like 'aarch64-*') { 'arm64' } else { 'x86_64' }
+          packaging/windows/build-msix.ps1 -Target '${{ matrix.target }}' -NoBuild -NativeLicenses "target/windows/rustpy-$version-windows-$arch-native-licenses.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: msix-${{ matrix.target }}
-          path: |
-            target/msix/*.msix
-            target/msix/*-native-licenses.zip
+          path: target/msix/*.msix
           if-no-files-found: error
   msix-bundle:
     needs: package

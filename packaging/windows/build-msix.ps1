@@ -6,8 +6,8 @@
 .DESCRIPTION
     powershell -ExecutionPolicy Bypass -File packaging\windows\build-msix.ps1 -Target x86_64-pc-windows-msvc -NoBuild
 
-    The package identity comes from packaging\windows\msix\identity.env (placeholders until
-    the Partner Center account exists), overridable with the RUSTPY_MSIX_IDENTITY_NAME,
+    The package identity comes from packaging\windows\msix\identity.env (the Partner Center
+    product identity), overridable with the RUSTPY_MSIX_IDENTITY_NAME,
     RUSTPY_MSIX_PUBLISHER, RUSTPY_MSIX_PUBLISHER_DISPLAY_NAME and RUSTPY_MSIX_DISPLAY_NAME
     environment variables. Store submissions are uploaded unsigned: the Store signs them.
     -TestSign signs a copy with a throw-away self-signed certificate (subject = Publisher)
@@ -30,6 +30,10 @@
     Also write test-signed copies (signtool.exe from the same SDK).
 .PARAMETER OutDir
     Output directory (default: <target dir>\msix).
+.PARAMETER NativeLicenses
+    The source and licence evidence archive already collected for this executable (one
+    -Target only). It is checked against the executable instead of being collected again,
+    which needs the Cargo sources of the build.
 #>
 [CmdletBinding()]
 param(
@@ -37,9 +41,14 @@ param(
     [string]$OutDir = "",
     [switch]$NoBuild,
     [switch]$Bundle,
-    [switch]$TestSign
+    [switch]$TestSign,
+    [string]$NativeLicenses = ""
 )
 $ErrorActionPreference = "Stop"
+if ($NativeLicenses) {
+    if ($Target.Count -ne 1) { throw "-NativeLicenses belongs to one executable: pass exactly one -Target" }
+    $NativeLicenses = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $NativeLicenses))
+}
 if (-not $Target.Count -and -not $Bundle) { throw "Pass -Target (and/or -Bundle to bundle the .msix files already in -OutDir)" }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 & python (Join-Path $Root "packaging/update-notices.py") --check
@@ -106,8 +115,13 @@ try {
         Copy-Item (Join-Path $Root "LICENSE") $Stage
         # Corresponding source and licence evidence for this exact executable: published beside
         # the package (THIRD-PARTY-NOTICES.txt names it), not inside it.
-        & python (Join-Path $Root "packaging/stage-native-licenses.py") --binary (Join-Path $Stage "rustpy.exe") --runtime-root $Stage --output (Join-Path $OutDir "rustpy-$Version-windows-$Arch-msix-native-licenses.zip")
-        if ($LASTEXITCODE) { throw "Native license/source collection failed" }
+        if ($NativeLicenses) {
+            & python (Join-Path $Root "packaging/stage-native-licenses.py") --check-existing $NativeLicenses --binary (Join-Path $Stage "rustpy.exe")
+            if ($LASTEXITCODE) { throw "The supplied licence evidence bundle does not belong to this rustpy.exe" }
+        } else {
+            & python (Join-Path $Root "packaging/stage-native-licenses.py") --binary (Join-Path $Stage "rustpy.exe") --runtime-root $Stage --output (Join-Path $OutDir "rustpy-$Version-windows-$Arch-msix-native-licenses.zip")
+            if ($LASTEXITCODE) { throw "Native license/source collection failed" }
+        }
         # Fallback install-kind marker; package identity (GetCurrentPackageFullName) wins.
         Set-Content -LiteralPath (Join-Path $Stage "rustpy-install.kind") -Value 'msix' -Encoding Ascii
         Copy-Item (Join-Path $Msix "Assets\*.png") (Join-Path $Stage "Assets")

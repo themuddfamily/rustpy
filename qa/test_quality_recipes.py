@@ -126,10 +126,15 @@ class QualityRecipes(unittest.TestCase):
         for name, lines in jobs.items():
             if name != 'publish':
                 self.assertNotIn('contents: write', '\n'.join(lines))
-        self.assertIn('    if: ${{ false }}', jobs['msix-bundle'])
+        # The Store bundle is built with the Windows packages and stays a workflow artifact:
+        # the Store signs it, and it is not a release asset.
+        self.assertIn('    needs: package', jobs['msix-bundle'])
+        self.assertNotIn('    if: ${{ false }}', jobs['msix-bundle'])
+        self.assertNotIn('msix', '\n'.join(jobs['publish']).lower())
         windows = '\n'.join(jobs['package'])
-        self.assertIn('      - name: MSIX package (Microsoft Store)\n        if: ${{ false }}', windows)
-        self.assertIn('      - uses: actions/upload-artifact@v7\n        if: ${{ false }}\n        with:\n          name: msix-', windows)
+        # It reuses the licence evidence collected for the same executable.
+        self.assertIn('build-msix.ps1 -Target \'${{ matrix.target }}\' -NoBuild -NativeLicenses ', windows)
+        self.assertIn('      - uses: actions/upload-artifact@v7\n        with:\n          name: msix-', windows)
         # The package job takes the binary built for this exact commit and target.
         self.assertIn('rustpy-binary-${{ matrix.target }}-${{ github.sha }}', '\n'.join(jobs['package']))
         self.assertIn('-PackageOnly', '\n'.join(jobs['package']))
