@@ -1,12 +1,23 @@
 use std::{env, io, path::PathBuf, process::Command};
 
 const RESOURCES: &str = "../../packaging/windows";
+/// The main thread's stack on Windows, in bytes: what the other platforms give it.
+const MAIN_THREAD_STACK: u32 = 8 * 1024 * 1024;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+
+    // Windows gives the main thread 1 MB of stack where Linux and macOS give 8 MB; the
+    // IDE is built on that thread and overflowed the smaller one at start-up.
+    let stack = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        format!("/STACK:{MAIN_THREAD_STACK}")
+    } else {
+        format!("-Wl,--stack,{MAIN_THREAD_STACK}")
+    };
+    println!("cargo:rustc-link-arg-bin=rustpy={stack}");
 
     println!("cargo:rerun-if-changed={RESOURCES}/rustpy.rc");
     println!("cargo:rerun-if-changed={RESOURCES}/rustpy.ico");

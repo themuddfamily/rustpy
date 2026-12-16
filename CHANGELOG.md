@@ -117,6 +117,9 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
   file no longer pause while completion and the spelling dictionary initialise; both are
   prepared in the background. Search Everywhere no longer reparses unchanged unsaved
   editors each time it opens.
+- **Windows:** the main thread has the 8 MB stack it has on Linux and macOS. With Windows'
+  default of 1 MB, a development build overflowed its stack while starting and closed
+  before its window opened.
 - **Windows:** RustPy now starts on machines without an OpenGL 2 driver (virtual machines,
   Remote Desktop, the Microsoft Basic Display Adapter) by drawing with Direct3D 12, using
   WARP when there is no GPU driver; if no renderer works it explains which driver is missing
