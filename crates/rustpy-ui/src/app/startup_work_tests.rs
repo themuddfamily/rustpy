@@ -210,7 +210,12 @@ impl Startup {
 #[test]
 fn import_completion_takes_the_file_list_instead_of_walking() {
     let mut s = Startup::new(20);
-    s.settle(Duration::from_millis(100));
+    // The file watcher's reports of the project's creation arrive late on macOS and
+    // rebuild the list (a walk that no request made): let them pass first.
+    s.settle(Duration::from_millis(1500));
+    while s.app.fs_dirty_since.is_some() || !s.settled() {
+        s.settle(Duration::from_millis(100));
+    }
     for round in 0..3 {
         assert_eq!(
             s.import_completion("Mode"),
