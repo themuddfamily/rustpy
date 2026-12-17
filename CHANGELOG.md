@@ -12,7 +12,7 @@ section above it (see [packaging/README.md](packaging/README.md#release-checklis
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-16
+## [1.1.0] - 2026-12-17
 
 ### Added
 
